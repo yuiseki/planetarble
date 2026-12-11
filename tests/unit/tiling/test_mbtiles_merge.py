@@ -130,3 +130,12 @@ def test_merge_copies_an_opaque_overlay_of_the_same_format_as_is(tmp_path: Path)
     _create_mbtiles(overlay, [(11, 1, 2, blue_jpeg)])
     out = merge_mbtiles(base, overlay, destination=tmp_path / "merged.mbtiles")
     assert _tile(out, 11, 1, 2) == blue_jpeg
+
+
+def test_merge_copies_opaque_rgb_png_overlay_as_is(tmp_path: Path) -> None:
+    base, overlay = tmp_path / "base.mbtiles", tmp_path / "overlay.mbtiles"
+    _create_mbtiles(base, [(11, 1, 2, _encode(Image.new("RGB", (8, 8), RED), "PNG"))])
+    blue_png = _encode(Image.new("RGB", (8, 8), BLUE), "PNG")
+    _create_mbtiles(overlay, [(11, 1, 2, blue_png)])
+    out = merge_mbtiles(base, overlay, destination=tmp_path / "merged.mbtiles")
+    assert _tile(out, 11, 1, 2) == blue_png

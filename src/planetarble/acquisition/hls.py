@@ -228,14 +228,40 @@ class HLSMosaicPlanner:
 
     def iter_tasks(self) -> Iterator[HLSMosaicTask]:
         n = 1 << self._zoom
-        for x in range(n):
-            for y in range(n):
-                bbox = _tile_bounds(self._zoom, x, y)
+        yield from self._iter_tasks_in_range(0, n - 1, 0, n - 1)
+
+    def _iter_tasks_in_range(
+        self,
+        x_min: int,
+        x_max: int,
+        y_min: int,
+        y_max: int,
+    ) -> Iterator[HLSMosaicTask]:
+        if x_min > x_max or y_min > y_max:
+            return
+        n = 1 << self._zoom
+        # Precompute latitude edges once for the active y-range instead of
+        # evaluating sinh/atan for every (x, y) pair.
+        lat_edges = [
+            max(WEBMERCATOR_MIN_LAT, min(WEBMERCATOR_MAX_LAT, _tile_latitude(y, n)))
+            for y in range(y_min, y_max + 2)
+        ]
+        season_dates_cache: Dict[str, Tuple[date, date]] = {}
+        for x in range(x_min, x_max + 1):
+            lon_min = x / n * 360.0 - 180.0
+            lon_max = (x + 1) / n * 360.0 - 180.0
+            for y in range(y_min, y_max + 1):
+                yi = y - y_min
+                bbox = (lon_min, lat_edges[yi + 1], lon_max, lat_edges[yi])
                 if not _bbox_intersects_land(bbox, self._land_buffer_deg):
                     continue
-                center_lat, _ = _bbox_center(bbox)
+                center_lat = 0.5 * (bbox[1] + bbox[3])
                 season = _select_season(center_lat, self._seasons)
-                start_date, end_date = _season_dates(season, self._target_year)
+                dates = season_dates_cache.get(season.name)
+                if dates is None:
+                    dates = _season_dates(season, self._target_year)
+                    season_dates_cache[season.name] = dates
+                start_date, end_date = dates
                 yield HLSMosaicTask(
                     z=self._zoom,
                     x=x,
@@ -262,11 +288,19 @@ class HLSMosaicPlanner:
         destination.parent.mkdir(parents=True, exist_ok=True)
         counter: Counter[str] = Counter()
         total = 0
+        region_matcher = _PreparedBBoxMatcher(region_geometry) if region_geometry is not None else None
+        land_matcher = _PreparedBBoxMatcher(land_geometry) if land_geometry is not None else None
+        n = 1 << self._zoom
+        if region_matcher is not None and region_matcher.envelope is not None:
+            x_min, x_max, y_min, y_max = _tile_range_for_envelope(self._zoom, region_matcher.envelope)
+            tasks = self._iter_tasks_in_range(x_min, x_max, y_min, y_max)
+        else:
+            tasks = self._iter_tasks_in_range(0, n - 1, 0, n - 1)
         with destination.open("w", encoding="utf-8") as handle:
-            for task in self.iter_tasks():
-                if region_geometry is not None and not _geom_intersects_bbox(region_geometry, task.bbox):
+            for task in tasks:
+                if region_matcher is not None and not region_matcher.intersects_bbox(task.bbox):
                     continue
-                if land_geometry is not None and not _geom_intersects_bbox(land_geometry, task.bbox):
+                if land_matcher is not None and not land_matcher.intersects_bbox(task.bbox):
                     continue
                 handle.write(json.dumps(task.to_mapping(), sort_keys=True))
                 handle.write("\n")
@@ -344,6 +378,70 @@ def _bbox_to_geometry(bbox: Tuple[float, float, float, float]) -> "ogr.Geometry"
 def _geom_intersects_bbox(geometry: "ogr.Geometry", bbox: Tuple[float, float, float, float]) -> bool:
     bbox_geom = _bbox_to_geometry(bbox)
     return bool(geometry.Intersects(bbox_geom))
+
+
+def _tile_range_for_envelope(
+    zoom: int,
+    envelope: Tuple[float, float, float, float],
+) -> Tuple[int, int, int, int]:
+    """Return inclusive ``(x_min, x_max, y_min, y_max)`` tile indices covering an OGR envelope.
+
+    ``envelope`` is ``(min_lon, max_lon, min_lat, max_lat)`` as returned by
+    ``ogr.Geometry.GetEnvelope()``. Indices are padded by 1 tile on each side
+    and clamped to ``[0, 2**zoom - 1]`` so boundary tiles are never missed.
+    """
+    min_lon, max_lon, min_lat, max_lat = envelope
+    if min_lon > max_lon or min_lat > max_lat:
+        return (1, 0, 1, 0)
+    n = 1 << zoom
+    x_min = max(0, min(n - 1, math.floor((min_lon + 180.0) / 360.0 * n) - 1))
+    x_max = max(0, min(n - 1, math.ceil((max_lon + 180.0) / 360.0 * n)))
+    clamped_min_lat = max(WEBMERCATOR_MIN_LAT, min(WEBMERCATOR_MAX_LAT, min_lat))
+    clamped_max_lat = max(WEBMERCATOR_MIN_LAT, min(WEBMERCATOR_MAX_LAT, max_lat))
+    y_min_f = (1.0 - math.asinh(math.tan(math.radians(clamped_max_lat))) / math.pi) / 2.0 * n
+    y_max_f = (1.0 - math.asinh(math.tan(math.radians(clamped_min_lat))) / math.pi) / 2.0 * n
+    y_min = max(0, min(n - 1, math.floor(y_min_f) - 1))
+    y_max = max(0, min(n - 1, math.ceil(y_max_f)))
+    return (x_min, x_max, y_min, y_max)
+
+
+class _PreparedBBoxMatcher:
+    """Fast repeated bbox-vs-geometry intersection tester.
+
+    Uses the geometry's envelope as an O(1) rejection filter and, when
+    supported by GDAL/GEOS, a prepared geometry so repeated ``Intersects``
+    calls reuse the spatial index instead of rebuilding it per tile.
+    """
+
+    def __init__(self, geometry: "ogr.Geometry") -> None:
+        self._geometry = geometry
+        self.envelope: Optional[Tuple[float, float, float, float]] = None
+        get_envelope = getattr(geometry, "GetEnvelope", None)
+        if callable(get_envelope):
+            try:
+                env = get_envelope()
+                if isinstance(env, (tuple, list)) and len(env) == 4:
+                    self.envelope = (float(env[0]), float(env[1]), float(env[2]), float(env[3]))
+            except Exception:
+                self.envelope = None
+        self._prepared: Any = None
+        create_prepared = getattr(geometry, "CreatePreparedGeometry", None)
+        if callable(create_prepared):
+            try:
+                self._prepared = create_prepared()
+            except Exception:
+                self._prepared = None
+
+    def intersects_bbox(self, bbox: Tuple[float, float, float, float]) -> bool:
+        if self.envelope is not None:
+            min_lon, max_lon, min_lat, max_lat = self.envelope
+            b_min_lon, b_min_lat, b_max_lon, b_max_lat = bbox
+            if b_max_lon < min_lon or b_min_lon > max_lon or b_max_lat < min_lat or b_min_lat > max_lat:
+                return False
+        bbox_geom = _bbox_to_geometry(bbox)
+        if self._prepared is not None:
+            return bool(self._prepared.Intersects(bbox_geom))
+        return bool(self._geometry.Intersects(bbox_geom))
 
 
 def _load_natural_earth_geometry(

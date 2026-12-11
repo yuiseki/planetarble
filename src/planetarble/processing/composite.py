@@ -24,14 +24,18 @@ def dilate_boolean(mask: np.ndarray, iterations: int) -> np.ndarray:
     Used to buffer the Fmask cloud mask so the semi-transparent cloud fringe
     Fmask labels "clear" is also dropped. Pure numpy (no scipy dependency).
     """
-    out = np.asarray(mask, dtype=bool)
-    for _ in range(max(0, int(iterations))):
-        grown = out.copy()
-        grown[:-1, :] |= out[1:, :]
-        grown[1:, :] |= out[:-1, :]
-        grown[:, :-1] |= out[:, 1:]
-        grown[:, 1:] |= out[:, :-1]
-        out = grown
+    steps = max(0, int(iterations))
+    if steps == 0:
+        return np.asarray(mask, dtype=bool)
+    out = np.array(mask, dtype=bool, copy=True)
+    buf = np.empty_like(out)
+    for _ in range(steps):
+        np.copyto(buf, out)
+        buf[:-1, :] |= out[1:, :]
+        buf[1:, :] |= out[:-1, :]
+        buf[:, :-1] |= out[:, 1:]
+        buf[:, 1:] |= out[:, :-1]
+        out, buf = buf, out
     return out
 
 
@@ -46,6 +50,13 @@ def median_composite(stack: np.ndarray, nodata: int = 0) -> np.ndarray:
     if arr.ndim != 3:
         raise ValueError("stack must have shape (N, H, W)")
 
+    if (
+        nodata == 0
+        and np.issubdtype(arr.dtype, np.unsignedinteger)
+        and arr.dtype.itemsize <= 4
+    ):
+        return _median_composite_unsigned_zero(arr)
+
     work = arr.astype(np.float32)
     work[arr == nodata] = np.nan
 
@@ -56,3 +67,35 @@ def median_composite(stack: np.ndarray, nodata: int = 0) -> np.ndarray:
 
     filled = np.where(np.isnan(median), float(nodata), np.rint(median))
     return filled.astype(arr.dtype)
+
+
+def _median_composite_unsigned_zero(arr: np.ndarray) -> np.ndarray:
+    """Fast integer median for unsigned arrays where ``nodata == 0``.
+
+    Skips all-nodata pixels, transposes only active pixels into a C-contiguous
+    ``(M, N)`` buffer for cache-friendly in-place last-axis sorting in the
+    native integer dtype, and computes exact round-half-to-even medians
+    matching ``np.rint((a + b) / 2)``.
+    """
+    n, h, w = arr.shape
+    out = np.zeros((h, w), dtype=arr.dtype)
+    if n == 0:
+        return out
+    valid = np.count_nonzero(arr, axis=0)
+    active = valid > 0
+    if not np.any(active):
+        return out
+
+    sub = np.ascontiguousarray(arr[:, active].T)
+    sub.sort(axis=1)
+
+    v_act = valid[active]
+    z_act = n - v_act
+    lo = z_act + ((v_act - 1) >> 1)
+    hi = z_act + (v_act >> 1)
+    rows = np.arange(sub.shape[0])
+    sum_dtype = np.uint32 if arr.dtype.itemsize <= 2 else np.uint64
+    sum_ab = sub[rows, lo].astype(sum_dtype) + sub[rows, hi].astype(sum_dtype)
+    half = sum_ab >> 1
+    out[active] = (half + (sum_ab & half & 1)).astype(arr.dtype)
+    return out

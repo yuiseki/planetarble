@@ -128,3 +128,42 @@ def test_build_hls_median_rgb_is_the_same_in_one_row_blocks(tmp_path: Path) -> N
     ds = gdal.Open(str(out))
     assert ds.GetRasterBand(1).ReadAsArray().tolist() == [[20, 150], [5, 5]]
     ds = None
+
+
+def test_build_hls_median_rgb_horizontally_disjoint_scenes(tmp_path: Path) -> None:
+    gdal = pytest.importorskip("osgeo.gdal")
+
+    def _write_at(path: Path, array: np.ndarray, origin_x: float) -> None:
+        h, w = array.shape
+        drv = gdal.GetDriverByName("GTiff")
+        ds = drv.Create(str(path), w, h, 1, gdal.GDT_UInt16)
+        ds.SetGeoTransform((origin_x, 0.001, 0.0, 35.8, 0.0, -0.001))
+        srs = gdal.osr.SpatialReference()
+        srs.ImportFromEPSG(4326)
+        ds.SetProjection(srs.ExportToWkt())
+        band = ds.GetRasterBand(1)
+        band.WriteArray(array.astype(np.uint16))
+        band.SetNoDataValue(0)
+        ds.FlushCache()
+        ds = None
+
+    band_lists = {}
+    for label in ("red", "green", "blue"):
+        srcs = []
+        # Left pair at x=139.000..139.002, right pair at x=139.004..139.006, gap in middle
+        for idx, (ox, val) in enumerate(((139.000, 100), (139.000, 300), (139.004, 500), (139.004, 700))):
+            p = tmp_path / f"{label}_{idx}.tif"
+            _write_at(p, np.full((2, 2), val, dtype=np.uint16), ox)
+            srcs.append(str(p))
+        lst = tmp_path / f"{label}_sources.txt"
+        lst.write_text("\n".join(srcs), encoding="utf-8")
+        band_lists[label] = lst
+
+    out = _build_hls_median_rgb(band_lists, tmp_path)
+    ds = gdal.Open(str(out))
+    red = ds.GetRasterBand(1).ReadAsArray()
+    assert red.shape == (2, 6)
+    assert red[:, 0:2].tolist() == [[200, 200], [200, 200]]
+    assert red[:, 2:4].tolist() == [[0, 0], [0, 0]]
+    assert red[:, 4:6].tolist() == [[600, 600], [600, 600]]
+    ds = None

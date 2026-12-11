@@ -7,8 +7,20 @@ import queue
 import shutil
 import sqlite3
 import threading
+from collections import OrderedDict
 from pathlib import Path
-from typing import Callable, Dict, Iterable, Iterator, Mapping, Optional, Set, Tuple
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    Iterable,
+    Iterator,
+    Mapping,
+    Optional,
+    Sequence,
+    Set,
+    Tuple,
+)
 
 _PIL_SAVE_FORMAT = {"webp": "WEBP", "png": "PNG", "jpg": "JPEG", "jpeg": "JPEG"}
 
@@ -441,11 +453,19 @@ def _merge_tile(
     overlay_format = _sniff_tile_format(data)
     if base_format is None or overlay_format is None:
         return data
+    if overlay_format == base_format == "jpeg":
+        return data
     from PIL import Image  # local import; Pillow only needed for compositing
 
-    overlay = Image.open(io.BytesIO(data)).convert("RGBA")
-    if overlay_format == base_format and overlay.getchannel("A").getextrema()[0] == 255:
-        return data
+    raw = Image.open(io.BytesIO(data))
+    if overlay_format == base_format:
+        if not raw.has_transparency_data:
+            return data
+        overlay = raw.convert("RGBA")
+        if overlay.getchannel("A").getextrema()[0] == 255:
+            return data
+    else:
+        overlay = raw.convert("RGBA")
     row = conn.execute(
         "SELECT tile_data FROM tiles WHERE zoom_level=? AND tile_column=? AND tile_row=?", (z, x, y)
     ).fetchone()
@@ -713,6 +733,54 @@ def fetch_tile_overzoom(conn, z: int, x: int, y: int, *, tile_size: int = 256, t
     return None
 
 
+def _fetch_tile_overzoom_cached(
+    conn,
+    src_idx: int,
+    available_zooms: Sequence[int],
+    cache: "OrderedDict[Tuple[int, int, int, int], Any]",
+    cache_maxsize: int,
+    z: int,
+    x: int,
+    y: int,
+    *,
+    tile_size: int = 256,
+    tms: bool = True,
+):
+    from PIL import Image
+
+    for zz in available_zooms:
+        if zz > z:
+            continue
+        d = z - zz
+        ax, ay = x >> d, y >> d
+        key = (src_idx, zz, ax, ay)
+        if key in cache:
+            cache.move_to_end(key)
+            img = cache[key]
+        else:
+            srow = ((1 << zz) - 1 - ay) if tms else ay
+            row = conn.execute(
+                "SELECT tile_data FROM tiles WHERE zoom_level=? AND tile_column=? AND tile_row=?",
+                (zz, ax, srow),
+            ).fetchone()
+            img = Image.open(io.BytesIO(row[0])).convert("RGBA") if row is not None else None
+            cache[key] = img
+            if len(cache) > cache_maxsize:
+                cache.popitem(last=False)
+        if img is None:
+            continue
+        if d == 0:
+            return img if img.size == (tile_size, tile_size) else img.resize((tile_size, tile_size), Image.Resampling.LANCZOS)
+        factor = 1 << d
+        w, h = img.size
+        sub_w, sub_h = w // factor, h // factor
+        ox = (x - (ax << d)) * sub_w
+        oy = (y - (ay << d)) * sub_h
+        crop = img.crop((ox, oy, ox + sub_w, oy + sub_h))
+        return crop.resize((tile_size, tile_size), Image.Resampling.LANCZOS)
+    return None
+
+
 def composite_overzoom(
     sources,
     destination: Path,
@@ -740,10 +808,21 @@ def composite_overzoom(
         raise ValueError(f"Unsupported tile_format: {tile_format}")
     conns = [sqlite3.connect(str(p)) for p in sources]
     try:
+        source_zooms = [
+            sorted(
+                (r[0] for r in conn.execute("SELECT DISTINCT zoom_level FROM tiles")),
+                reverse=True,
+            )
+            for conn in conns
+        ]
+        tile_cache: OrderedDict[Tuple[int, int, int, int], Any] = OrderedDict()
+        cache_maxsize = 256
+
         destination.parent.mkdir(parents=True, exist_ok=True)
         if destination.exists():
             destination.unlink()
         out = sqlite3.connect(str(destination))
+        out.execute("PRAGMA synchronous=NORMAL")
         out.execute("CREATE TABLE metadata (name text, value text)")
         out.execute("CREATE TABLE tiles (zoom_level integer, tile_column integer, tile_row integer, tile_data blob)")
         out.execute("CREATE UNIQUE INDEX tile_index ON tiles (zoom_level, tile_column, tile_row)")
@@ -756,12 +835,23 @@ def composite_overzoom(
             for x in range(x0, x1 + 1):
                 for y in range(y0, y1 + 1):
                     composed = None
-                    for conn in conns:
-                        layer = fetch_tile_overzoom(conn, z, x, y, tile_size=tile_size, tms=tms)
+                    for src_idx, conn in enumerate(conns):
+                        layer = _fetch_tile_overzoom_cached(
+                            conn,
+                            src_idx,
+                            source_zooms[src_idx],
+                            tile_cache,
+                            cache_maxsize,
+                            z,
+                            x,
+                            y,
+                            tile_size=tile_size,
+                            tms=tms,
+                        )
                         if layer is None:
                             continue
                         composed = layer if composed is None else Image.alpha_composite(composed, layer)
-                    if composed is None or composed.getextrema()[3][1] == 0:
+                    if composed is None or composed.getchannel("A").getextrema()[1] == 0:
                         continue  # no data / fully transparent -> leave hole for overzoom
                     buf = io.BytesIO()
                     save_img = composed.convert("RGB") if pil_format == "JPEG" else composed

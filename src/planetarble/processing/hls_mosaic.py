@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
-from typing import TYPE_CHECKING, Dict, List, Optional, Sequence
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Tuple
 
 from planetarble.acquisition.mpc import append_sas_token, fetch_sas_token
 from planetarble.core.models import HLSConfig
@@ -289,6 +290,70 @@ def _median_block_rows(scenes: int, width: int, *, memory_budget: int = MEDIAN_M
     return max(1, min(MEDIAN_MAX_BLOCK_ROWS, memory_budget // per_row))
 
 
+def _source_pixel_bounds(
+    src_path: str,
+    inv_gt: Sequence[float],
+    dst_srs,
+    dst_proj: str,
+    xs: int,
+    ys: int,
+    transform_cache: Optional[Dict[str, Any]] = None,
+) -> Tuple[int, int, int, int]:
+    """Return ``(x0, y0, x1, y1)`` destination pixel bounds overlapped by ``src_path``.
+
+    Falls back to ``(0, 0, xs, ys)`` if the source footprint cannot be projected,
+    so valid pixels are never skipped.
+    """
+    from osgeo import gdal, osr
+
+    try:
+        src_ds = gdal.Open(src_path, gdal.GA_ReadOnly)
+        if src_ds is None:
+            return (0, 0, xs, ys)
+        sgt = src_ds.GetGeoTransform()
+        sproj = src_ds.GetProjection()
+        sx, sy = src_ds.RasterXSize, src_ds.RasterYSize
+        src_ds = None
+        if sx <= 0 or sy <= 0:
+            return (0, 0, 0, 0)
+        # Sample corners and edge midpoints to account for reprojection curvature.
+        sample_px = (
+            (0.0, 0.0),
+            (sx * 0.5, 0.0),
+            (float(sx), 0.0),
+            (float(sx), sy * 0.5),
+            (float(sx), float(sy)),
+            (sx * 0.5, float(sy)),
+            (0.0, float(sy)),
+            (0.0, sy * 0.5),
+        )
+        pts = [
+            (sgt[0] + sgt[1] * px + sgt[2] * py, sgt[3] + sgt[4] * px + sgt[5] * py)
+            for px, py in sample_px
+        ]
+        if sproj and dst_proj and sproj != dst_proj:
+            transform = transform_cache.get(sproj) if transform_cache is not None else None
+            if transform is None:
+                src_srs = osr.SpatialReference()
+                src_srs.ImportFromWkt(sproj)
+                src_srs.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
+                transform = osr.CoordinateTransformation(src_srs, dst_srs)
+                if transform_cache is not None:
+                    transform_cache[sproj] = transform
+            pts = [(tx, ty) for tx, ty, *_ in (transform.TransformPoint(x, y) for x, y in pts)]
+        cols = [inv_gt[0] + inv_gt[1] * dx + inv_gt[2] * dy for dx, dy in pts]
+        rows = [inv_gt[3] + inv_gt[4] * dx + inv_gt[5] * dy for dx, dy in pts]
+        x0 = max(0, math.floor(min(cols)) - 2)
+        x1 = min(xs, math.ceil(max(cols)) + 2)
+        y0 = max(0, math.floor(min(rows)) - 2)
+        y1 = min(ys, math.ceil(max(rows)) + 2)
+        if x0 >= x1 or y0 >= y1:
+            return (0, 0, 0, 0)
+        return (x0, y0, x1, y1)
+    except Exception:
+        return (0, 0, xs, ys)
+
+
 def _build_hls_median_rgb(
     band_lists: Dict[str, Path],
     temp_dir: Path,
@@ -301,13 +366,15 @@ def _build_hls_median_rgb(
     For each band the scenes are warped onto a single reference grid (each warp
     is independent, so scenes from different UTM zones co-register fine) and
     streamed through ``median_composite`` in row blocks sized by
-    ``_median_block_rows`` to keep each block inside ``memory_budget``. The
-    median rejects residual cloud/haze/shadow that Fmask missed and fills gaps
-    where at least one scene saw the ground. Output band order is R, G, B to
-    match the legacy RGB VRT.
+    ``_median_block_rows`` to keep each block inside ``memory_budget``. Only
+    scenes whose warped footprint overlaps a row block are read, and each
+    active scene is read only over its horizontal pixel span. The median
+    rejects residual cloud/haze/shadow that Fmask missed and fills gaps where
+    at least one scene saw the ground. Output band order is R, G, B to match
+    the legacy RGB VRT.
     """
     import numpy as np
-    from osgeo import gdal
+    from osgeo import gdal, osr
 
     from planetarble.processing.composite import median_composite
 
@@ -331,6 +398,13 @@ def _build_hls_median_rgb(
     bounds = [minx, miny, maxx, maxy]
     ref = None
 
+    inv_gt = gdal.InvGeoTransform(gt)
+    dst_srs = osr.SpatialReference()
+    if proj:
+        dst_srs.ImportFromWkt(proj)
+        dst_srs.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
+    transform_cache: Dict[str, Any] = {}
+
     temp_dir.mkdir(parents=True, exist_ok=True)
     out_path = temp_dir / "hls_median_rgb.tif"
     drv = gdal.GetDriverByName("GTiff")
@@ -346,16 +420,46 @@ def _build_hls_median_rgb(
         dstSRS=proj, srcNodata=nodata, dstNodata=nodata, resampleAlg="near",
     )
     for band_index, label in enumerate(order, start=1):
-        aligned = [gdal.Warp("", src, options=warp_opts) for src in sources[label]]
+        aligned = [
+            (
+                gdal.Warp("", src, options=warp_opts),
+                _source_pixel_bounds(src, inv_gt, dst_srs, proj, xs, ys, transform_cache),
+            )
+            for src in sources[label]
+        ]
         block_rows = _median_block_rows(len(aligned), xs, memory_budget=memory_budget)
         out_band = out.GetRasterBand(band_index)
         out_band.SetNoDataValue(nodata)
         for y in range(0, ys, block_rows):
             rows = min(block_rows, ys - y)
-            stack = np.stack(
-                [ds.GetRasterBand(1).ReadAsArray(0, y, xs, rows) for ds in aligned]
-            )
-            out_band.WriteArray(median_composite(stack, nodata=nodata), 0, y)
+            y_end = y + rows
+            active = [
+                (ds, sx0, sx1)
+                for ds, (sx0, sy0, sx1, sy1) in aligned
+                if sy0 < y_end and sy1 > y and sx0 < sx1
+            ]
+            if not active:
+                if nodata != 0:
+                    out_band.WriteArray(np.full((rows, xs), nodata, dtype=np.uint16), 0, y)
+                continue
+            bx0 = min(sx0 for _, sx0, _ in active)
+            bx1 = max(sx1 for _, _, sx1 in active)
+            bw = bx1 - bx0
+            if nodata == 0:
+                stack = np.zeros((len(active), rows, bw), dtype=np.uint16)
+            else:
+                stack = np.full((len(active), rows, bw), nodata, dtype=np.uint16)
+            for i, (ds, sx0, sx1) in enumerate(active):
+                stack[i, :, sx0 - bx0 : sx1 - bx0] = ds.GetRasterBand(1).ReadAsArray(
+                    sx0, y, sx1 - sx0, rows
+                )
+            med = median_composite(stack, nodata=nodata)
+            out_band.WriteArray(med, bx0, y)
+            if nodata != 0:
+                if bx0 > 0:
+                    out_band.WriteArray(np.full((rows, bx0), nodata, dtype=np.uint16), 0, y)
+                if bx1 < xs:
+                    out_band.WriteArray(np.full((rows, xs - bx1), nodata, dtype=np.uint16), bx1, y)
         del aligned  # release the warped GDAL datasets before the next band
     out.FlushCache()
     out = None

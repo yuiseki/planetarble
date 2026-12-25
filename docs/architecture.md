@@ -33,7 +33,7 @@ src/planetarble/
   - assets.py — HLS / Sentinel-2 asset download, cache and validity checks
   - hls_mosaic.py, sentinel2_mosaic.py — per-source mosaic building
   - copernicus.py, geometry.py, composite.py, ocean.py, hls.py (scene manifests)
-- tiling/ — MBTiles / PMTiles generation and MBTiles utilities (merge, union, stitch, overzoom compositing)
+- tiling/ — MBTiles / PMTiles generation, parallel GDAL+Pillow MBTiles builder (`parallel.py`), and MBTiles utilities (merge, union, stitch, overzoom compositing)
 - packaging/ — PMTiles conversion, TileJSON and distribution bundle
 - overlay/ — AOI overlay pipeline (spec parsing, source adapters, orchestrator, executor)
 - prefetch.py — throttle-aware asset prefetch for overlays

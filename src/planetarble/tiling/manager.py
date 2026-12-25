@@ -14,6 +14,7 @@ from planetarble.logging import get_logger, log_step
 
 from .base import TileGenerator
 from .mbtiles import ensure_center
+from .parallel import build_mbtiles_parallel, is_parallel_tiling_available
 
 LOGGER = get_logger(__name__)
 
@@ -129,10 +130,13 @@ class TilingManager(TileGenerator):
         )
         tiler_preference = (self._config.mbtiles_tiler or "auto").lower()
         preferred = tiler_preference in {"gdal2mbtiles", "pyvips"}
+        prefer_parallel = tiler_preference in {"parallel", "pillow"}
         auto_mode = tiler_preference == "auto"
 
         if preferred and not self._gdal2mbtiles_cmd:
             raise TileCommandError("gdal2mbtiles requested but not available in environment")
+        if prefer_parallel and not is_parallel_tiling_available():
+            raise TileCommandError("parallel tiler requested but GDAL/numpy/Pillow not available")
 
         if mbtiles_path.exists() and not self._dry_run:
             mbtiles_path.unlink()
@@ -162,6 +166,32 @@ class TilingManager(TileGenerator):
 
         if reprojected_path is None:
             reprojected_path = self.reproject_to_webmercator(source_path)
+
+        use_parallel = (
+            (prefer_parallel or auto_mode)
+            and not self._dry_run
+            and reprojected_path.exists()
+            and is_parallel_tiling_available()
+            and tile_format in {"WEBP", "JPEG", "PNG"}
+        )
+
+        if use_parallel:
+            try:
+                build_mbtiles_parallel(
+                    reprojected_path,
+                    mbtiles_path,
+                    min_zoom=self._config.min_zoom,
+                    max_zoom=self._config.max_zoom,
+                    tile_format=tile_format,
+                    quality=int(quality_value),
+                    resampling=self._config.resampling,
+                    tile_size=512,
+                )
+            finally:
+                if reprojected_path.exists():
+                    reprojected_path.unlink()
+            return mbtiles_path
+
         try:
             self._run_gdal_translate(reprojected_path, mbtiles_path, tile_format, quality_value)
         finally:

@@ -45,6 +45,39 @@ def _handle_tiling_pmtiles(args: argparse.Namespace) -> int:
         dry_run=args.dry_run,
     )
 
+    pmtiles_destination = output_dir / f"{source_path.stem}_{min_zoom}-{max_zoom}.pmtiles"
+    tiler_choice = getattr(args, "tiler", "gdal") or "gdal"
+    has_cosmo = bool(getattr(manager, "has_cosmotiler", lambda: False)())
+    if tiler_choice == "cosmotiler" and not has_cosmo:
+        raise SystemExit("cosmotiler requested via --tiler cosmotiler, but 'cosmotiler' was not found in PATH")
+
+    use_cosmotiler = (tiler_choice == "cosmotiler") or (
+        tiler_choice == "auto" and has_cosmo and not args.dry_run
+    )
+
+    if use_cosmotiler:
+        pmtiles_path = manager.build_pmtiles_cosmotiler(
+            source_path,
+            destination=pmtiles_destination,
+            min_zoom=min_zoom,
+            max_zoom=max_zoom,
+            tile_format=tile_format,
+            quality=tile_quality,
+            resampling=resampling,
+            tile_size=getattr(args, "tile_size", 256),
+            attribution=attribution,
+        )
+        manager.verify(pmtiles_path)
+        header = manager.show_header(pmtiles_path)
+        if header:
+            LOGGER.info("pmtiles header", extra=header)
+        if not args.dry_run:
+            LOGGER.info(
+                "pmtiles build complete",
+                extra={"pmtiles": str(pmtiles_path), "tiler": "cosmotiler"},
+            )
+        return 0
+
     zxy_dir = manager.build_zxy(
         source_path,
         min_zoom=min_zoom,
@@ -65,7 +98,6 @@ def _handle_tiling_pmtiles(args: argparse.Namespace) -> int:
         bounds_mode=args.bounds_mode,
     )
 
-    pmtiles_destination = output_dir / f"{source_path.stem}_{min_zoom}-{max_zoom}.pmtiles"
     pmtiles_path = manager.convert_pmtiles(
         mbtiles_path,
         destination=pmtiles_destination,
@@ -231,6 +263,18 @@ def register_tiling(subcommands: argparse._SubParsersAction) -> None:
         "--cluster",
         action="store_true",
         help="Run pmtiles cluster after conversion",
+    )
+    tiling_pmtiles.add_argument(
+        "--tiler",
+        choices=["gdal", "cosmotiler", "auto"],
+        default="gdal",
+        help="Tiling backend: gdal (default), cosmotiler (direct PMTiles CLI), or auto",
+    )
+    tiling_pmtiles.add_argument(
+        "--tile-size",
+        type=int,
+        default=256,
+        help="Tile pixel size for cosmotiler backend (default: 256)",
     )
     tiling_pmtiles.add_argument(
         "--temp-dir",

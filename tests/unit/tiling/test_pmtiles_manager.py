@@ -111,3 +111,83 @@ def test_show_header(monkeypatch: pytest.MonkeyPatch, manager: PmtilesTilingMana
     pmtiles = tmp_path / "test.pmtiles"
     data = manager.show_header(pmtiles)
     assert data == header
+
+
+def test_build_pmtiles_cosmotiler_command(
+    monkeypatch: pytest.MonkeyPatch, manager: PmtilesTilingManager, tmp_path: Path
+) -> None:
+    monkeypatch.setattr("shutil.which", lambda name: "/usr/local/bin/cosmotiler" if name == "cosmotiler" else None)
+    source = tmp_path / "bmng.tif"
+    source.touch()
+    dest = tmp_path / "out" / "bmng_0-6.pmtiles"
+
+    out = manager.build_pmtiles_cosmotiler(
+        source,
+        destination=dest,
+        min_zoom=0,
+        max_zoom=6,
+        tile_format="WEBP",
+        quality=82,
+        resampling="lanczos",
+        tile_size=512,
+        attribution="NASA",
+        center=(139.69, 35.69, 6),
+    )
+
+    assert out == dest
+    cmd, description = manager._runner.calls[0]  # type: ignore[attr-defined]
+    assert description == "build PMTiles directly via cosmotiler"
+    assert cmd[0] == "/usr/local/bin/cosmotiler"
+    assert cmd[1] == "imagery"
+    assert str(source) in cmd
+    assert str(dest) in cmd
+    assert "--projection" in cmd and "mercator" in cmd
+    assert "--format" in cmd and "webp" in cmd
+    assert "--quality" in cmd and "82" in cmd
+    assert "--tile-size" in cmd and "512" in cmd
+    assert "--resampling" in cmd and "bilinear" in cmd
+    assert "--attribution" in cmd and "NASA" in cmd
+    assert "--center" in cmd and "139.69,35.69,6" in cmd
+
+
+def test_build_pmtiles_cosmotiler_png_omits_quality(
+    monkeypatch: pytest.MonkeyPatch, manager: PmtilesTilingManager, tmp_path: Path
+) -> None:
+    monkeypatch.setattr("shutil.which", lambda name: "/usr/local/bin/cosmotiler" if name == "cosmotiler" else None)
+    source = tmp_path / "bmng.tif"
+    source.touch()
+    dest = tmp_path / "out" / "bmng_0-2.pmtiles"
+
+    manager.build_pmtiles_cosmotiler(
+        source,
+        destination=dest,
+        min_zoom=0,
+        max_zoom=2,
+        tile_format="PNG",
+        quality=82,
+        resampling="nearest",
+    )
+
+    cmd, _ = manager._runner.calls[0]  # type: ignore[attr-defined]
+    assert "--quality" not in cmd
+    assert "nearest" in cmd
+
+
+def test_build_pmtiles_cosmotiler_missing_binary_raises(
+    monkeypatch: pytest.MonkeyPatch, manager: PmtilesTilingManager, tmp_path: Path
+) -> None:
+    from planetarble.tiling.manager import TileCommandError
+
+    monkeypatch.setattr("shutil.which", lambda name: None)
+    source = tmp_path / "bmng.tif"
+    source.touch()
+    with pytest.raises(TileCommandError, match="cosmotiler"):
+        manager.build_pmtiles_cosmotiler(
+            source,
+            destination=tmp_path / "out.pmtiles",
+            min_zoom=0,
+            max_zoom=2,
+            tile_format="WEBP",
+            quality=82,
+            resampling="bilinear",
+        )

@@ -143,6 +143,75 @@ class PmtilesTilingManager:
         return zxy_dir
 
     # ---------------------------------------------------------------------
+    # Optional direct PMTiles generation via cosmotiler CLI
+    # ---------------------------------------------------------------------
+    def has_cosmotiler(self) -> bool:
+        """Return True when the optional ``cosmotiler`` binary is available on PATH."""
+        return shutil.which("cosmotiler") is not None
+
+    def build_pmtiles_cosmotiler(
+        self,
+        source_path: Path,
+        *,
+        destination: Path,
+        min_zoom: int,
+        max_zoom: int,
+        tile_format: str,
+        quality: int,
+        resampling: str,
+        tile_size: int = 256,
+        attribution: str = "",
+        center: Tuple[float, float, int] | None = None,
+        spill_memory: str | None = None,
+    ) -> Path:
+        """Build a Web Mercator PMTiles archive directly via the optional ``cosmotiler`` CLI."""
+        cosmotiler_bin = shutil.which("cosmotiler")
+        if cosmotiler_bin is None:
+            raise TileCommandError("cosmotiler CLI not found in PATH")
+
+        if destination.exists() and not self._dry_run:
+            destination.unlink()
+
+        cache_dir = self._temp_dir / "cosmotiler_cache"
+        if not self._dry_run:
+            cache_dir.mkdir(parents=True, exist_ok=True)
+
+        fmt = _metadata_format(tile_format)
+        cosmo_resampling = "nearest" if resampling.lower() in {"nearest", "near"} else "bilinear"
+
+        command = [
+            cosmotiler_bin,
+            "imagery",
+            str(source_path),
+            str(destination),
+            "--projection",
+            "mercator",
+            "--min-zoom",
+            str(min_zoom),
+            "--max-zoom",
+            str(max_zoom),
+            "--format",
+            fmt,
+            "--tile-size",
+            str(tile_size),
+            "--resampling",
+            cosmo_resampling,
+            "--cache",
+            str(cache_dir),
+        ]
+        if fmt in {"webp", "jpg"}:
+            command.extend(["--quality", str(quality)])
+        if attribution:
+            command.extend(["--attribution", attribution])
+        if center is not None:
+            command.extend(["--center", f"{center[0]},{center[1]},{center[2]}"])
+        if spill_memory:
+            command.extend(["--spill-memory", spill_memory])
+
+        self._runner.run(command, description="build PMTiles directly via cosmotiler")
+        return destination
+
+    # ---------------------------------------------------------------------
     # MBTiles packaging
     # ---------------------------------------------------------------------
     def pack_mbtiles(

@@ -594,6 +594,38 @@
       {
        "kind": "_StoreAction",
        "options": [
+        "--tiler"
+       ],
+       "dest": "tiler",
+       "required": false,
+       "nargs": null,
+       "default": "'gdal'",
+       "type": null,
+       "choices": [
+        "auto",
+        "cosmotiler",
+        "gdal"
+       ],
+       "metavar": null,
+       "help": "Tiling backend: gdal (default), cosmotiler (direct PMTiles CLI), or auto"
+      },
+      {
+       "kind": "_StoreAction",
+       "options": [
+        "--tile-size"
+       ],
+       "dest": "tile_size",
+       "required": false,
+       "nargs": null,
+       "default": "256",
+       "type": "int",
+       "choices": null,
+       "metavar": null,
+       "help": "Tile pixel size for cosmotiler backend (default: 256)"
+      },
+      {
+       "kind": "_StoreAction",
+       "options": [
         "--temp-dir"
        ],
        "dest": "temp_dir",

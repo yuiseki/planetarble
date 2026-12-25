@@ -144,6 +144,7 @@ def test_build_pmtiles_cosmotiler_command(
     assert "--projection" in cmd and "mercator" in cmd
     assert "--format" in cmd and "webp" in cmd
     assert "--quality" in cmd and "82" in cmd
+    assert "--webp-method" in cmd and "2" in cmd
     assert "--tile-size" in cmd and "512" in cmd
     assert "--resampling" in cmd and "bilinear" in cmd
     assert "--attribution" in cmd and "NASA" in cmd
@@ -170,6 +171,7 @@ def test_build_pmtiles_cosmotiler_png_omits_quality(
 
     cmd, _ = manager._runner.calls[0]  # type: ignore[attr-defined]
     assert "--quality" not in cmd
+    assert "--webp-method" not in cmd
     assert "nearest" in cmd
 
 

@@ -160,6 +160,7 @@ class PmtilesTilingManager:
         quality: int,
         resampling: str,
         tile_size: int = 256,
+        webp_method: int = 2,
         attribution: str = "",
         center: Tuple[float, float, int] | None = None,
         spill_memory: str | None = None,
@@ -201,6 +202,8 @@ class PmtilesTilingManager:
         ]
         if fmt in {"webp", "jpg"}:
             command.extend(["--quality", str(quality)])
+        if fmt == "webp":
+            command.extend(["--webp-method", str(webp_method)])
         if attribution:
             command.extend(["--attribution", attribution])
         if center is not None:

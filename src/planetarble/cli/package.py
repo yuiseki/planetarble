@@ -96,7 +96,16 @@ def _handle_package(args: argparse.Namespace) -> int:
         imagery_attribution = "Imagery: NASA Blue Marble (2004)."
 
     mbtiles_meta = _read_mbtiles_metadata(mbtiles_path)
-    bounds = tuple(mbtiles_meta.get("bounds") or (-180.0, -85.0511, 180.0, 85.0511))
+    raw_bounds = mbtiles_meta.get("bounds")
+    if isinstance(raw_bounds, (list, tuple)) and len(raw_bounds) == 4:
+        bounds: tuple[float, float, float, float] = (
+            float(raw_bounds[0]),
+            float(raw_bounds[1]),
+            float(raw_bounds[2]),
+            float(raw_bounds[3]),
+        )
+    else:
+        bounds = (-180.0, -85.0511, 180.0, 85.0511)
     minzoom = int(mbtiles_meta.get("minzoom") or 0)
     maxzoom = int(mbtiles_meta.get("maxzoom") or cfg.processing.max_zoom)
     if mbtiles_meta.get("center"):

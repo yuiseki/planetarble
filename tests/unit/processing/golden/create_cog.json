@@ -7,6 +7,8 @@
       "COG",
       "-co",
       "COMPRESS=DEFLATE",
+      "-co",
+      "NUM_THREADS=ALL_CPUS",
       "<tmp>/mosaic.tif",
       "<tmp>/output/processing/mosaic_cog.tif"
     ]

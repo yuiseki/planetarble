@@ -11,6 +11,8 @@
       "TILED=YES",
       "-co",
       "COMPRESS=DEFLATE",
+      "-co",
+      "NUM_THREADS=ALL_CPUS",
       "<tmp>/bmng_mosaic.tif",
       "<tmp>/output/processing/bmng_mosaic_normalized.tif"
     ]

@@ -87,6 +87,8 @@
       "COG",
       "-co",
       "COMPRESS=DEFLATE",
+      "-co",
+      "NUM_THREADS=ALL_CPUS",
       "<tmp>/output/processing/hls_mosaic.tif",
       "<tmp>/output/processing/hls_mosaic_cog.tif"
     ]

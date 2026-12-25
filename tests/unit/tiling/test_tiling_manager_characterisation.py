@@ -145,7 +145,43 @@ def test_unknown_options_fall_back(tmp_path, commands, host) -> None:
     translate = next(cmd for _, cmd in commands if cmd[0] == "gdal_translate")
     addo = next(cmd for _, cmd in commands if cmd[0] == "gdaladdo")
     assert "ZOOM_LEVEL_STRATEGY=LOWER" in translate
-    assert addo[1:3] == ["-r", "cubic"]
+    idx = addo.index("-r")
+    assert addo[idx : idx + 2] == ["-r", "cubic"]
+
+
+def test_resolve_gdal2mbtiles_handles_missing_parent_package(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(tm.shutil, "which", lambda name: None)
+    original_find_spec = tm.importlib.util.find_spec
+
+    def missing_parent(name: str, *args, **kwargs):
+        if name == "gdal2mbtiles.main":
+            raise ModuleNotFoundError("No module named 'gdal2mbtiles'")
+        return original_find_spec(name, *args, **kwargs)
+
+    monkeypatch.setattr(tm.importlib.util, "find_spec", missing_parent)
+    mgr = _manager(tmp_path)
+    assert mgr._gdal2mbtiles_cmd is None
+
+
+def test_optimize_overviews_passes_tile_format_quality_and_threads(tmp_path, commands, host) -> None:
+    host(gdal2mbtiles=False)
+    _manager(tmp_path, tile_format="WEBP", tile_quality=82, min_zoom=0, max_zoom=2).create_mbtiles(
+        tmp_path / "src.tif"
+    )
+    addo = next(cmd for _, cmd in commands if cmd[0] == "gdaladdo")
+    assert "GDAL_NUM_THREADS" in addo
+    assert "ALL_CPUS" in addo
+    assert "-oo" in addo
+    assert "TILE_FORMAT=WEBP" in addo
+    assert "QUALITY=82" in addo
+
+
+def test_optimize_overviews_omits_quality_for_png(tmp_path, commands, host) -> None:
+    host(gdal2mbtiles=False)
+    _manager(tmp_path, tile_format="PNG", min_zoom=0, max_zoom=2).create_mbtiles(tmp_path / "src.tif")
+    addo = next(cmd for _, cmd in commands if cmd[0] == "gdaladdo")
+    assert "TILE_FORMAT=PNG" in addo
+    assert not any(arg.startswith("QUALITY=") for arg in addo)
 
 
 def test_no_overviews_for_a_single_zoom(tmp_path, commands, host) -> None:

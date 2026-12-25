@@ -9,6 +9,12 @@
       "-alt",
       "45",
       "-compute_edges",
+      "-co",
+      "TILED=YES",
+      "-co",
+      "COMPRESS=DEFLATE",
+      "-co",
+      "NUM_THREADS=ALL_CPUS",
       "<tmp>/GEBCO_2024_CF.nc",
       "<tmp>/output/processing/GEBCO_2024_CF_hillshade.tif"
     ]

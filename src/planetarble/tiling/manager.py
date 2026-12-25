@@ -70,7 +70,7 @@ class TilingManager(TileGenerator):
         self._tiling_dir.mkdir(parents=True, exist_ok=True)
 
     def reproject_to_webmercator(self, input_path: Path) -> Path:
-        output = self._temp_dir / f"{input_path.stem}_3857.vrt"
+        output = self._temp_dir / f"{input_path.stem}_3857.tif"
         if output.exists() and not self._dry_run:
             output.unlink()
         target_res = _webmercator_resolution(self._config.max_zoom)
@@ -90,13 +90,25 @@ class TilingManager(TileGenerator):
             "-r",
             "bilinear",
             "-multi",
+            "-wo",
+            f"NUM_THREADS={self._config.gdal_num_threads}",
+            "-wm",
+            "512",
             "-tr",
             f"{target_res}",
             f"{target_res}",
             "-dstalpha",
             "-overwrite",
             "-of",
-            "VRT",
+            "GTiff",
+            "-co",
+            "TILED=YES",
+            "-co",
+            "BLOCKXSIZE=512",
+            "-co",
+            "BLOCKYSIZE=512",
+            "-co",
+            "BIGTIFF=IF_SAFER",
             str(input_path),
             str(output),
         ]
@@ -150,8 +162,12 @@ class TilingManager(TileGenerator):
 
         if reprojected_path is None:
             reprojected_path = self.reproject_to_webmercator(source_path)
-        self._run_gdal_translate(reprojected_path, mbtiles_path, tile_format, quality_value)
-        self.optimize_overviews(mbtiles_path)
+        try:
+            self._run_gdal_translate(reprojected_path, mbtiles_path, tile_format, quality_value)
+        finally:
+            if not self._dry_run and reprojected_path.exists():
+                reprojected_path.unlink()
+        self.optimize_overviews(mbtiles_path, tile_format=tile_format, quality=quality_value)
         if not self._dry_run:
             ensure_center(mbtiles_path)
         return mbtiles_path
@@ -198,7 +214,10 @@ class TilingManager(TileGenerator):
         candidate = shutil.which("gdal2mbtiles")
         if candidate:
             return [candidate]
-        spec = importlib.util.find_spec("gdal2mbtiles.main")
+        try:
+            spec = importlib.util.find_spec("gdal2mbtiles.main")
+        except ModuleNotFoundError:
+            spec = None
         if spec is not None:
             return [sys.executable, "-m", "gdal2mbtiles"]
         return None
@@ -246,7 +265,13 @@ class TilingManager(TileGenerator):
         ]
         self._runner.run(command, description="generate MBTiles pyramid via gdal_translate")
 
-    def optimize_overviews(self, mbtiles_path: Path) -> None:
+    def optimize_overviews(
+        self,
+        mbtiles_path: Path,
+        *,
+        tile_format: str | None = None,
+        quality: str | None = None,
+    ) -> None:
         if self._dry_run:
             return
 
@@ -260,8 +285,24 @@ class TilingManager(TileGenerator):
             LOGGER.debug("no overview levels requested; skipping gdaladdo")
             return
 
+        resolved_format = (tile_format or self._config.tile_format).upper()
+        resolved_quality = quality or str(self._config.tile_quality)
+
         LOGGER.info(f"building overviews: {', '.join(overview_levels)}")
-        command = ["gdaladdo", "-r", resampling, str(mbtiles_path), *overview_levels]
+        command = [
+            "gdaladdo",
+            "--config",
+            "GDAL_NUM_THREADS",
+            self._config.gdal_num_threads,
+            "--config",
+            "GDAL_CACHEMAX",
+            "2048",
+            "-oo",
+            f"TILE_FORMAT={resolved_format}",
+        ]
+        if resolved_format in {"WEBP", "JPEG"}:
+            command.extend(["-oo", f"QUALITY={resolved_quality}"])
+        command.extend(["-r", resampling, str(mbtiles_path), *overview_levels])
         self._runner.run(command, description="build MBTiles overviews")
 
     def _compute_overview_factors(self) -> list[str]:

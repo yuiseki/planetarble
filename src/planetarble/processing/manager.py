@@ -488,6 +488,8 @@ class ProcessingManager(DataProcessor):
                 "TILED=YES",
                 "-co",
                 "COMPRESS=DEFLATE",
+                "-co",
+                "NUM_THREADS=ALL_CPUS",
             ],
             description="convert BMNG VRT mosaic to GeoTIFF",
         )
@@ -513,6 +515,8 @@ class ProcessingManager(DataProcessor):
             "TILED=YES",
             "-co",
             "COMPRESS=DEFLATE",
+            "-co",
+            "NUM_THREADS=ALL_CPUS",
             str(input_path),
             str(output),
         ]
@@ -538,6 +542,12 @@ class ProcessingManager(DataProcessor):
             "-alt",
             "45",
             "-compute_edges",
+            "-co",
+            "TILED=YES",
+            "-co",
+            "COMPRESS=DEFLATE",
+            "-co",
+            "NUM_THREADS=ALL_CPUS",
             str(gebco_path),
             str(output),
         ]

@@ -72,6 +72,8 @@
       "COG",
       "-co",
       "COMPRESS=DEFLATE",
+      "-co",
+      "NUM_THREADS=ALL_CPUS",
       "<tmp>/output/processing/modis_2024100_rgb.tif",
       "<tmp>/output/processing/modis_2024100_rgb_cog.tif"
     ]

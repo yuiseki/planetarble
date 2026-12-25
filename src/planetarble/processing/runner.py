@@ -53,6 +53,8 @@ def _cog_command(
         "COG",
         "-co",
         f"COMPRESS={compress}",
+        "-co",
+        "NUM_THREADS=ALL_CPUS",
         str(raster_path),
         str(output),
     ]

@@ -170,6 +170,10 @@ def _handle_process(args: argparse.Namespace) -> int:
     bmng_source = manager.compose_bmng_panels(bmng_dir)
     normalized = manager.normalize_bmng(bmng_source, source_files=bmng_panels)
 
+    if tile_source == "bmng" and not cfg.processing.bmng_auxiliary:
+        manager.create_cog(normalized)
+        return 0
+
     gebco_path = (cfg.data_dir / "gebco" / f"GEBCO_{cfg.processing.gebco_year}_CF.nc").resolve()
     if not gebco_path.exists():
         raise SystemExit(f"GEBCO file not found: {gebco_path}")

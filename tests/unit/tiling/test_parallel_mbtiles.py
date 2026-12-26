@@ -195,3 +195,12 @@ def test_tiling_manager_auto_uses_parallel_tiler_on_real_raster(tmp_path: Path) 
         assert counts == {0: 1, 1: 4}
     finally:
         conn.close()
+
+
+def test_overview_index_supports_row_ranges(tmp_path):
+    src = _write_3857_raster(tmp_path / "source.tif", width=64, height=64,
+                             bounds_3857=(-WORLD_HALF, -WORLD_HALF, WORLD_HALF, WORLD_HALF))
+    result = build_mbtiles_parallel(src, tmp_path / "map.mbtiles", min_zoom=0, max_zoom=1, tile_size=32)
+    with sqlite3.connect(result) as db:
+        assert [r[2] for r in db.execute("PRAGMA index_info(tile_index)")] == [
+            "zoom_level", "tile_row", "tile_column"]

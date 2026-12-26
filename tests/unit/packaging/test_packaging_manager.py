@@ -123,3 +123,16 @@ def test_distribution_without_manifest_and_default_destination(tmp_path: Path, r
     )
     assert out == tmp_path / "distribution"
     assert "missing.json" not in {p.name for p in out.iterdir()}
+
+
+def test_staged_failure_preserves_archive(tmp_path):
+    out = tmp_path / "map.pmtiles"
+    out.write_bytes(b"good")
+    with pytest.raises(RuntimeError):
+        with pkg.stage_release(out) as staged:
+            staged.write_bytes(b"bad")
+            raise RuntimeError("verify failed")
+    assert out.read_bytes() == b"good"
+    with pkg.stage_release(out) as staged:
+        staged.write_bytes(b"new")
+    assert out.read_bytes() == b"new"

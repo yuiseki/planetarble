@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import List
 
 from planetarble.core.models import HLSPlanRegion, ProcessingConfig
+from planetarble.packaging.manager import PackagingManager, stage_release
 from planetarble.tiling.mbtiles import (
     composite_overzoom,
     merge_mbtiles,
@@ -297,7 +298,8 @@ class DefaultPlanetExecutor:
 
         out = (self._cfg.output_dir / "distribution" / f"{output_name}.pmtiles").resolve()
         out.parent.mkdir(parents=True, exist_ok=True)
-        if out.exists():
-            out.unlink()
-        subprocess.run(["pmtiles", "convert", str(mbtiles), str(out)], check=True)
+        with stage_release(out) as staged:
+            subprocess.run(["pmtiles", "convert", str(mbtiles), str(staged)], check=True)
+            PackagingManager().restore_center(mbtiles.resolve(), staged)
+            subprocess.run(["pmtiles", "verify", str(staged)], check=True)
         return out

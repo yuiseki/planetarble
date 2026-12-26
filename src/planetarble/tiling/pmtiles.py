@@ -62,8 +62,9 @@ class PmtilesTilingManager:
         self._output_dir = output_dir
         self._dry_run = dry_run
         self._runner = TileRunner(dry_run=dry_run)
-        self._temp_dir.mkdir(parents=True, exist_ok=True)
-        self._output_dir.mkdir(parents=True, exist_ok=True)
+        if not dry_run:
+            self._temp_dir.mkdir(parents=True, exist_ok=True)
+            self._output_dir.mkdir(parents=True, exist_ok=True)
 
     # ---------------------------------------------------------------------
     # XYZ pyramid generation
@@ -161,6 +162,7 @@ class PmtilesTilingManager:
         resampling: str,
         tile_size: int = 256,
         webp_method: int = 2,
+        additional_inputs: tuple[Path, ...] = (),
         attribution: str = "",
         center: Tuple[float, float, int] | None = None,
         spill_memory: str | None = None,
@@ -184,6 +186,7 @@ class PmtilesTilingManager:
             cosmotiler_bin,
             "imagery",
             str(source_path),
+            *map(str, additional_inputs),
             str(destination),
             "--projection",
             "mercator",
@@ -285,6 +288,10 @@ class PmtilesTilingManager:
             cluster_cmd = ["pmtiles", "cluster", str(pmtiles_path)]
             self._runner.run(cluster_cmd, description="cluster PMTiles directory structure")
 
+        if not self._dry_run and pmtiles_path.is_file() and mbtiles_path.is_file():
+            from planetarble.packaging import PackagingManager
+
+            PackagingManager().restore_center(mbtiles_path.resolve(), pmtiles_path)
         return pmtiles_path
 
     def verify(self, pmtiles_path: Path) -> None:
@@ -348,6 +355,17 @@ class PmtilesTilingManager:
         except subprocess.CalledProcessError as exc:  # pragma: no cover - external tool errors
             raise TileCommandError(f"Command failed: {' '.join(command)}") from exc
         info = json.loads(result.stdout)
+        extent = info.get("wgs84Extent") or {}
+        if extent.get("type") == "Polygon" and extent.get("coordinates"):
+            ring = extent["coordinates"][0]
+            if len(ring) >= 4:
+                west, east = min(p[0] for p in ring), max(p[0] for p in ring)
+                south = max(-85.05112878, min(p[1] for p in ring))
+                north = min(85.05112878, max(p[1] for p in ring))
+                if -180 <= west < east <= 180 and south < north:
+                    if 180 < east - west < 359.999:
+                        LOGGER.warning("wide extent may cross the antimeridian")
+                    return (west, south, east, north)
         corners = info.get("cornerCoordinates") or {}
         coords = []
         for key in ("upperLeft", "upperRight", "lowerRight", "lowerLeft"):

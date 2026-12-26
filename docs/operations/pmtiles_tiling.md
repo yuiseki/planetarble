@@ -1,14 +1,49 @@
 # PMTiles Tiling Pipeline
 
-The `planetarble tiling pmtiles` command converts a geospatial raster (GeoTIFF, COG, etc.) into a PMTiles archive using a three-stage toolchain:
+The `planetarble tiling pmtiles` command converts a geospatial raster (GeoTIFF, COG, etc.) into a PMTiles archive using a three-stage toolchain by default.
 
 1. **GDAL** `gdal raster tile` reprojects and slices the raster directly into a Web Mercator XYZ directory.
 2. **mb-util** repackages the XYZ directory into an MBTiles file while embedding metadata.
-3. **go-pmtiles** converts the MBTiles archive into a PMTiles container and optionally runs integrity checks.
+3. **go-pmtiles** converts the MBTiles archive into a PMTiles container and verifies the resulting archive.
 
 This approach avoids the massive in-memory VRT used by the legacy pipeline and keeps each step streaming-friendly, enabling much faster builds on multi-core hosts.
 
-## Requirements
+## Optional Cosmotiler route
+
+Set `--tiler cosmotiler` to create PMTiles directly with the Rust CLI on PATH.
+Install go-pmtiles for verification. Use a Cosmotiler build with the imagery
+streaming fixes from 78d76a7 or later and WebP method support. Select
+`--tile-size 256` or `512` and `--resampling nearest` or `bilinear` (default
+for explicit Cosmotiler). GDAL remains the default with cubic resampling.
+`--tiler auto` preserves cubic unless you explicitly select a compatible kernel.
+It checks the raster with gdalinfo and prefers GDAL when compatibility is
+uncertain. Explicit name, global bounds, cluster and deduplication overrides
+require GDAL. Use `--dry-run` to preview the decision without creating files.
+
+### Experimental NASA panel build
+
+After acquiring the NASA-only profile, run from the workspace in Bash.
+The eight catalog filenames must be supplied exactly once. The output stem
+determines the metadata name. Start at low zoom and inspect the panel seams
+before using larger zoom ranges.
+
+```bash
+inputs=()
+for panel in data/bmng/500m/world.topo.bathy.200408.{A,B,C,D}{1,2}_geo.tif; do
+  inputs+=(--input "$panel")
+done
+systemd-run --user --scope -q -p MemoryMax=8G -p MemorySwapMax=0 -p CPUQuota=400% -- \
+  planetarble tiling pmtiles --tiler cosmotiler "${inputs[@]}" --output-name earth \
+  --out output/pilot --min-zoom 0 --max-zoom 5 --format webp --quality 82
+```
+
+The pilot checks the global addressed tile count, then publishes the archive,
+TileJSON and credits. Single inputs keep the original naming convention.
+The regular BMNG profile uses NASA topo+bathy imagery. Leaving
+`processing.bmng_auxiliary` at its default true prepares extra datasets
+without blending them into the normalized raster.
+
+## GDAL route requirements
 
 - Python 3.11+
 - GDAL ≥ 3.11 with the `gdal raster tile` subcommand

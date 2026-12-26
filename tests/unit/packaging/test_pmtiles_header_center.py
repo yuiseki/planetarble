@@ -66,3 +66,13 @@ def test_set_header_center_dry_run_runs_nothing(tmp_path: Path, monkeypatch) -> 
     monkeypatch.setattr(pkg.subprocess, "run", lambda *a, **k: calls.append(a))
     pkg.PackagingManager(dry_run=True).set_header_center(tmp_path / "t.pmtiles", (1.0, 2.0, 3))
     assert calls == []
+
+
+@needs_pmtiles
+def test_embedded_credits(tmp_path):
+    manager = pkg.PackagingManager()
+    path = manager.convert_to_pmtiles(_mbtiles(tmp_path / "regional.mbtiles", TOKYO_LAND_BOUNDS))
+    manager.set_metadata(path, "Regional", "NASA")
+    manager.verify(path)
+    meta = json.loads(subprocess.check_output(["pmtiles", "show", str(path), "--metadata"]))
+    assert meta["attribution"] == "NASA" and meta["name"] == "Regional"

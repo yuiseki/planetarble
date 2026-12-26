@@ -64,35 +64,58 @@
       const params = new URLSearchParams(window.location.search);
       const pmtilesUrl =
         params.get("pmtiles") || "http://localhost:8080/tiles.pmtiles";
-      const centerLon = parseFloat(params.get("lon") || "139.76");
-      const centerLat = parseFloat(params.get("lat") || "35.68");
-      const startZoom = parseFloat(params.get("zoom") || "8");
+      async function openMap() {
+        const protocol = new window.pmtiles.Protocol();
+        maplibregl.addProtocol("pmtiles", protocol.tile);
+        const archive = new window.pmtiles.PMTiles(pmtilesUrl);
+        protocol.add(archive);
+        const header = await archive.getHeader();
+        const centerLon = Number(params.get("lon") ?? header.centerLon);
+        const centerLat = Number(params.get("lat") ?? header.centerLat);
+        const startZoom = Number(params.get("zoom") ??
+          Math.max(header.minZoom, Math.min(header.maxZoom, header.centerZoom)));
+        const metadata = await archive.getMetadata();
+        let tileSize = Number(metadata.tileSize ?? metadata.tile_size);
+        if (![256, 512].includes(tileSize)) {
+          tileSize = 256;
+          const z = Math.max(header.minZoom, Math.min(header.maxZoom, header.centerZoom));
+          const n = 2 ** z;
+          const x = Math.floor((header.centerLon + 180) / 360 * n);
+          const y = Math.floor((1 - Math.asinh(Math.tan(header.centerLat * Math.PI / 180)) / Math.PI) / 2 * n);
+          const sample = await archive.getZxy(z, x, y);
+          if (sample) {
+            const bitmap = await createImageBitmap(new Blob([sample.data]));
+            tileSize = bitmap.width;
+            bitmap.close();
+          }
+        }
 
-      const protocol = new window.pmtiles.Protocol();
-      maplibregl.addProtocol("pmtiles", protocol.tile);
-
-      const map = new maplibregl.Map({
-        container: "map",
-        style: {
-          version: 8,
-          sources: {
-            basemap: {
-              type: "raster",
-              url: `pmtiles://${pmtilesUrl}`,
-              tileSize: 256,
+        const map = new maplibregl.Map({
+          container: "map",
+          style: {
+            version: 8,
+            sources: {
+              basemap: {
+                type: "raster",
+                url: `pmtiles://${pmtilesUrl}`,
+                tileSize,
+              },
             },
+            layers: [
+              {
+                id: "basemap",
+                type: "raster",
+                source: "basemap",
+              },
+            ],
           },
-          layers: [
-            {
-              id: "basemap",
-              type: "raster",
-              source: "basemap",
-            },
-          ],
-        },
-        center: [centerLon, centerLat],
-        zoom: startZoom,
-        hash: true,
+          center: [centerLon, centerLat],
+          zoom: startZoom,
+          hash: true,
+        });
+      }
+      openMap().catch(error => {
+        document.querySelector(".panel p").textContent = error.message;
       });
     </script>
   </body>

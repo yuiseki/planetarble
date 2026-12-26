@@ -113,5 +113,14 @@ def test_every_opened_file_is_closed(server: int, monkeypatch, header) -> None:
         return handle
 
     monkeypatch.setattr(serve_module, "open", tracking_open, raising=False)
+    finished = threading.Event()
+    original = _QuietHandler.finish
+
+    def finish(handler):
+        original(handler)
+        finished.set()
+
+    monkeypatch.setattr(_QuietHandler, "finish", finish)
     _request(server, range_header=header)
+    assert finished.wait(timeout=5)
     assert opened and all(handle.closed for handle in opened)

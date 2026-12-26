@@ -41,6 +41,7 @@ class AssetManifest:
 class ProcessingConfig:
     """Configuration options that control raster processing."""
 
+    bmng_auxiliary: bool = True
     bmng_resolution: str = "500m"
     gebco_year: int = 2024
     natural_earth_scale: str = "10m"  # inert: accepted, not used

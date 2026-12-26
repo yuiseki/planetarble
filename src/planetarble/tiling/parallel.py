@@ -300,7 +300,7 @@ def build_mbtiles_parallel(
                         band_list=read_bands,
                     )
                     if raw is None:
-                        continue
+                        raise RuntimeError(f"GDAL read failed at ({sx0}, {sy0}) in {source_3857}")
                     if raw.ndim == 2:
                         raw = np.stack([raw, raw, raw], axis=0)
 
@@ -367,7 +367,7 @@ def build_mbtiles_parallel(
 
             conn.commit()
             conn.execute(
-                "CREATE UNIQUE INDEX tile_index ON tiles (zoom_level, tile_column, tile_row)"
+                "CREATE UNIQUE INDEX tile_index ON tiles (zoom_level, tile_row, tile_column)"
             )
 
             # Build overviews hierarchically from max_zoom - 1 down to min_zoom.

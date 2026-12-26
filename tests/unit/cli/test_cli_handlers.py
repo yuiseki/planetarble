@@ -60,6 +60,9 @@ def fake(patch_cli) -> Callable[[str], MagicMock]:
     """Replace a class used by the CLI with an autospec; return the class mock."""
 
     def _fake(name: str) -> MagicMock:
+        if name == "PackagingManager":
+            from contextlib import nullcontext
+            patch_cli("stage_release", lambda path, dry_run: nullcontext(path))
         cls = create_autospec(cli_attr(name))
         patch_cli(name, cls)
         return cls
@@ -497,7 +500,7 @@ def test_package_converts_and_writes_distribution(patch_cli, tmp_path, use_cfg, 
     assert cli.main(["package"]) == 0
 
     assert cls.call_args == call(dry_run=False)
-    assert _names(pkg) == ["convert_to_pmtiles", "set_header_center", "generate_tilejson",
+    assert _names(pkg) == ["convert_to_pmtiles", "set_header_center", "set_metadata", "verify", "generate_tilejson",
                            "create_distribution_package"]
     assert pkg.convert_to_pmtiles.call_args == call(mbtiles, destination=tiling / "planet_2024_10z.pmtiles")
 
@@ -619,13 +622,11 @@ def test_only_the_bmng_composite_credits_gebco_and_natural_earth(patch_cli, tmp_
         assert "Natural Earth" not in text
 
 
-def test_bmng_package_credits_gebco_and_natural_earth(patch_cli, tmp_path, use_cfg, fake) -> None:
-    description, attribution, license_text = _package_texts(
-        patch_cli, tmp_path, use_cfg, fake, _cfg(tmp_path, "bmng"))
-    assert "GEBCO" in description
-    assert "Bathymetry: GEBCO 2024" in attribution and "Natural Earth" in attribution
-    assert "- GEBCO 2024 Global Bathymetry Grid." in license_text
-    assert "- Natural Earth 1:10m land/ocean/coastline layers." in license_text
+def test_bmng_package_credits_normalized_pixels(patch_cli, tmp_path, use_cfg, fake) -> None:
+    texts = _package_texts(patch_cli, tmp_path, use_cfg, fake, _cfg(tmp_path, "bmng"))
+    assert "Image courtesy NASA Earth Observatory" in texts[1]
+    for text in texts:
+        assert "GEBCO" not in text and "Natural Earth" not in text
 
 
 def _package_meta(patch_cli, tmp_path, use_cfg, fake, mbtiles_meta, argv=(), hls=None):
@@ -703,7 +704,8 @@ def test_package_rejects_a_region_center_outside_the_bounds(patch_cli, tmp_path,
                       argv=["--plan-region", "tokyo_land"], hls=_REGIONS)
 
 
-def test_package_skips_when_outputs_valid(patch_cli, tmp_path, use_cfg, fake, monkeypatch) -> None:
+def test_package_repairs_missing_distribution(patch_cli, tmp_path, use_cfg, fake, monkeypatch) -> None:
+    patch_cli("_read_mbtiles_metadata", lambda path: {})
     cfg = _cfg(tmp_path, "bmng")
     use_cfg(cfg)
     _touch(cfg.output_dir / "tiling" / "planet_2024_10z.mbtiles")
@@ -712,7 +714,7 @@ def test_package_skips_when_outputs_valid(patch_cli, tmp_path, use_cfg, fake, mo
     patch_cli("_is_valid_tilejson", lambda path: True)
 
     assert cli.main(["package"]) == 0
-    assert not pkg.called
+    assert pkg.called  # missing distribution must be rebuilt
 
 
 def test_package_without_mbtiles_is_an_error(tmp_path, use_cfg, fake) -> None:
@@ -924,3 +926,16 @@ def test_serve_defaults_to_the_packaged_viewer() -> None:
     assert (PACKAGED_VIEWER_ROOT / "index.html").is_file()
     args = cli.build_parser().parse_args(["serve", "--pmtiles", "x.pmtiles"])
     assert args.viewer_root is None
+
+
+def test_nasa_only(tmp_path, use_cfg, fake):
+    cfg = _cfg(tmp_path, "bmng", ocean=OceanConfig(enabled=True))
+    cfg.processing.bmng_auxiliary = False
+    use_cfg(cfg)
+    acq = fake("AcquisitionManager").return_value
+    assert cli.main(["acquire"]) == 0
+    assert _names(acq) == ["download_bmng", "generate_manifest"]
+    _touch(cfg.data_dir / "bmng" / "500m" / "a.tif")
+    proc = fake("ProcessingManager").return_value
+    assert cli.main(["process"]) == 0
+    assert _names(proc) == ["compose_bmng_panels", "normalize_bmng", "create_cog"]

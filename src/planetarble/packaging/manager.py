@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import json
 import shutil
+import sqlite3
 import subprocess
 import tempfile
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Optional, Tuple
 
@@ -19,6 +22,40 @@ LOGGER = get_logger(__name__)
 
 class PackagingError(RuntimeError):
     """Raised when PMTiles packaging commands fail."""
+
+
+@contextmanager
+def stage_release(destination: Path, dry_run: bool = False) -> Iterator[Path]:
+    """Publish sibling files after success, restoring replaced files on error."""
+    if dry_run:
+        yield destination
+        return
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=destination.parent, prefix=".release-") as folder:
+        root = Path(folder)
+        staged = root / destination.name
+        yield staged
+        if not staged.is_file() or not staged.stat().st_size:
+            raise PackagingError(f"Missing or empty archive: {staged}")
+        files = [f for f in root.iterdir() if f.is_file() and f != staged]
+        backup = root / "previous"
+        backup.mkdir()
+        published: list[Path] = []
+        try:
+            for item in [*files, staged]:
+                target = destination.parent / item.name
+                if target.exists():
+                    (backup / item.name).hardlink_to(target)
+                item.replace(target)
+                published.append(target)
+        except BaseException:
+            for target in reversed(published):
+                previous = backup / target.name
+                if previous.exists():
+                    previous.replace(target)
+                else:
+                    target.unlink()
+            raise
 
 
 class PackagingManager(PackagingProtocol):
@@ -70,9 +107,44 @@ class PackagingManager(PackagingProtocol):
         except subprocess.CalledProcessError as exc:
             raise PackagingError(f"Command failed: {' '.join(exc.cmd)}\n{exc.stderr or ''}") from exc
 
+    def set_metadata(self, path: Path, name: str, attribution: str) -> None:
+        if self._dry_run:
+            return
+        cli = self._pmtiles_cli or "pmtiles"
+        data = json.loads(subprocess.check_output([cli, "show", str(path), "--metadata"]))
+        data.update(name=name, attribution=attribution)
+        with tempfile.TemporaryDirectory() as folder:
+            meta = Path(folder) / "metadata.json"
+            meta.write_text(json.dumps(data), encoding="utf-8")
+            subprocess.run([cli, "edit", str(path), "--metadata", str(meta)], check=True)
+
+    def restore_center(self, source: Path, path: Path) -> None:
+        """Recover center after conversion, including longitudes east of 107 degrees."""
+        if self._dry_run:
+            return
+        from planetarble.tiling.mbtiles import center_at, default_center
+
+        with closing(sqlite3.connect(source.as_uri() + "?mode=ro", uri=True)) as db:
+            meta = dict(db.execute("SELECT name, value FROM metadata"))
+        if "bounds" not in meta:
+            return
+        west, south, east, north = map(float, meta["bounds"].split(","))
+        bounds = (west, south, east, north)
+        lo, hi = int(meta.get("minzoom", 0)), int(meta.get("maxzoom", 30))
+        center = default_center(bounds, lo, hi)
+        if meta.get("center"):
+            lon, lat, zoom = map(float, meta["center"].split(","))
+            center = center_at((lon, lat), bounds, min(hi, max(lo, int(zoom))))
+        self.set_header_center(path, center)
+
+    def verify(self, archive: Path) -> None:
+        if not self._dry_run:
+            subprocess.run([self._pmtiles_cli or "pmtiles", "verify", str(archive)], check=True)
+
     def generate_tilejson(self, pmtiles_path: Path, metadata: TileMetadata, destination: Optional[Path] = None) -> Path:
         tilejson_path = destination or pmtiles_path.with_suffix(".tilejson.json")
-        tilejson_path.parent.mkdir(parents=True, exist_ok=True)
+        if not self._dry_run:
+            tilejson_path.parent.mkdir(parents=True, exist_ok=True)
         payload = {
             "tilejson": "3.0.0",
             "name": metadata.name,
@@ -103,7 +175,7 @@ class PackagingManager(PackagingProtocol):
         destination: Optional[Path] = None,
     ) -> Path:
         package_dir = destination or pmtiles_path.parent / "distribution"
-        package_dir.mkdir(parents=True, exist_ok=True)
+
 
         log_step(
             LOGGER,
@@ -112,13 +184,10 @@ class PackagingManager(PackagingProtocol):
             extra={"directory": str(package_dir)},
         )
         if not self._dry_run:
-            shutil.copy2(pmtiles_path, package_dir / pmtiles_path.name)
-            shutil.copy2(tilejson_path, package_dir / tilejson_path.name)
-            if manifest_path.exists():
-                shutil.copy2(manifest_path, package_dir / manifest_path.name)
-            # one file per archive: a distribution directory collects archives
-            # from different sources, and a shared file would credit only
-            # whichever was packaged last
-            license_path = package_dir / f"{pmtiles_path.stem}.LICENSE_AND_CREDITS.txt"
-            license_path.write_text(license_text, encoding="utf-8")
+            with stage_release(package_dir / pmtiles_path.name) as staged:
+                shutil.copy2(pmtiles_path, staged)
+                shutil.copy2(tilejson_path, staged.parent / tilejson_path.name)
+                if manifest_path.exists():
+                    shutil.copy2(manifest_path, staged.parent / manifest_path.name)
+                staged.with_suffix(".LICENSE_AND_CREDITS.txt").write_text(license_text, encoding="utf-8")
         return package_dir

@@ -179,3 +179,15 @@ def test_show_header_in_a_dry_run_is_empty(tmp_path: Path, monkeypatch) -> None:
     seen = _fake_gdalinfo(monkeypatch, {})
     assert _manager(tmp_path, dry_run=True).show_header(tmp_path / "x.pmtiles") == {}
     assert seen == []
+
+
+def test_projected_extent(tmp_path, monkeypatch):
+    _fake_gdalinfo(monkeypatch, {"cornerCoordinates": {"upperLeft": [15550000, 4250000]},
+                                "wgs84Extent": {"type": "Polygon", "coordinates": [
+                                    [[139, 36], [139, 35], [140, 35], [140, 36], [139, 36]]]}})
+    assert _manager(tmp_path)._determine_bounds(tmp_path / "in.tif", mode="auto") == (139, 35, 140, 36)
+
+
+def test_preview_no_directories(tmp_path):
+    _manager(tmp_path, dry_run=True)
+    assert not list(tmp_path.iterdir())

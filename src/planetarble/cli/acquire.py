@@ -39,6 +39,11 @@ def _handle_acquire(args: argparse.Namespace) -> int:
         manager.generate_manifest(generation_params=None)
         return 0
 
+    if cfg.processing.tile_source.lower() == "bmng" and not cfg.processing.bmng_auxiliary:
+        manager.download_bmng(args.bmng_resolution, force=args.force)
+        manager.generate_manifest(generation_params={"bmng_resolution": args.bmng_resolution})
+        return 0
+
     etopo_path: Path | None = None
     if cfg.ocean.enabled:
         try:

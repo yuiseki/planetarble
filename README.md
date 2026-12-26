@@ -112,12 +112,12 @@ source .venv/bin/activate
 # (not the current directory), so copy the profile into the workspace and run it there
 mkdir -p workspace && cp configs/profiles/bmng-global-z8.yaml workspace/ && cd workspace
 
-# download BMNG 500m panels, GEBCO, Natural Earth and (with ocean.enabled) the ETOPO grid,
+# download the NASA BMNG 500m panels (processing.bmng_auxiliary: false)
 # and write output/MANIFEST.json
 # (aria2c is used for resumable downloads when it is in PATH; --no-aria2 disables it)
 planetarble acquire --config bmng-global-z8.yaml
 
-# mosaic, shade and normalise the rasters (--dry-run prints the commands instead)
+# mosaic and normalise the rasters (--dry-run prints the commands instead)
 planetarble process --config bmng-global-z8.yaml
 
 # build output/tiling/planet_2024_8z.mbtiles
@@ -217,11 +217,13 @@ planetarble tiling merge-mbtiles \
 
 ## Roadmap
 
+See [direct tiling and the NASA panel pilot](docs/operations/pmtiles_tiling.md).
+
 The global floor plus AOI overlay model is implemented (see [Custom AOI planets](#custom-aoi-planets) and [docs/adr/0001-aoi-overlay-architecture.md](docs/adr/0001-aoi-overlay-architecture.md)): a global BMNG base everyone can afford, plus per-area high-resolution overlays from any source declared in a single config (including OpenAerialMap for disaster response), merged into one custom planet via `planetarble build`. The full max-resolution global build stays supported as a special case.
 
 - Support higher-resolution outputs across the entire basemap without compromising reproducibility.
 - Provide region-scoped refresh workflows that update only the areas requiring newer imagery.
-- Expand quality assurance with automated visual diffs, and run `pmtiles verify` in `planetarble package` as `planetarble tiling pmtiles` already does.
+- Expand quality assurance with automated visual diffs. `package`, `build` and `tiling pmtiles` verify new PMTiles before publication.
 
 ## Requirements
 

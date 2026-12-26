@@ -11,6 +11,7 @@ from planetarble.config import PipelineConfig, load_config
 from planetarble.core.models import TileMetadata
 from planetarble.logging import get_logger, log_skip
 from planetarble.packaging import PackagingManager
+from planetarble.packaging.manager import stage_release
 from planetarble.tiling.mbtiles import center_at, default_center
 
 from .checks import (
@@ -54,7 +55,10 @@ def _handle_package(args: argparse.Namespace) -> int:
     pmtiles_name = args.pmtiles_name or f"planet_{cfg.processing.gebco_year}_{cfg.processing.max_zoom}z.pmtiles"
     pmtiles_destination = tiling_dir / pmtiles_name
     tilejson_destination = pmtiles_destination.with_suffix(".tilejson.json")
-    if _is_valid_pmtiles(pmtiles_destination) and _is_valid_tilejson(tilejson_destination) and not args.force:
+    dist = cfg.output_dir / "distribution" / pmtiles_name
+    if (not args.force and _is_valid_pmtiles(pmtiles_destination) and _is_valid_tilejson(tilejson_destination)
+            and dist.is_file() and dist.with_suffix(".tilejson.json").is_file()
+            and dist.with_suffix(".LICENSE_AND_CREDITS.txt").is_file()):
         log_skip(
             LOGGER,
             phase="package",
@@ -64,133 +68,114 @@ def _handle_package(args: argparse.Namespace) -> int:
         return 0
 
     packaging = PackagingManager(dry_run=args.dry_run)
-    pmtiles_path = packaging.convert_to_pmtiles(mbtiles_path, destination=pmtiles_destination)
+    with stage_release(pmtiles_destination, args.dry_run) as staged:
+        pmtiles_path = packaging.convert_to_pmtiles(mbtiles_path, destination=staged)
 
-    tile_source = (cfg.processing.tile_source or cfg.modis.tile_source or "bmng").lower()
+        tile_source = (cfg.processing.tile_source or cfg.modis.tile_source or "bmng").lower()
 
-    if tile_source == "modis":
-        imagery_label = f"MODIS MCD43A4 ({cfg.modis.doy or 'unknown date'})"
-        imagery_attribution = "Imagery: NASA MODIS MCD43A4 (LP DAAC)."
-    elif tile_source == "viirs":
-        product = cfg.viirs.product or "VNP09GA"
-        imagery_label = f"VIIRS Corrected Reflectance ({product} {cfg.viirs.date or 'daily'})"
-        imagery_attribution = "Imagery: NASA VIIRS Corrected Reflectance (LP DAAC)."
-    elif tile_source == "copernicus":
-        imagery_label = "Copernicus Sentinel-2 Level-2A"
-        imagery_attribution = "Imagery: Copernicus Sentinel-2 (European Space Agency)."
-    elif tile_source == "sentinel2":
-        imagery_label = "Sentinel-2 L2A (Microsoft Planetary Computer)"
-        imagery_attribution = "Imagery: Copernicus Sentinel-2 (European Space Agency)."
-    elif tile_source == "gsi_orthophotos":
-        imagery_label = "GSI Seamless Orthophoto"
-        imagery_attribution = "Imagery: Geospatial Information Authority of Japan (GSI) Seamless Orthophotography."
-    elif tile_source == "hls":
-        imagery_label = "Harmonized Landsat and Sentinel-2 (HLS) v2"
-        imagery_attribution = "Imagery: HLS v2.0 (NASA/USGS)."
-        landsat_fallback = _hls_used_landsat_fallback(cfg, args.plan_region)
-        if landsat_fallback:
-            # the mosaic filled cloud gaps from the Landsat fallback collection
-            imagery_attribution += " Landsat imagery courtesy of the U.S. Geological Survey."
-    else:
-        imagery_label = "NASA Blue Marble Next Generation (2004)"
-        imagery_attribution = "Imagery: NASA Blue Marble (2004)."
+        if tile_source == "modis":
+            imagery_label = f"MODIS MCD43A4 ({cfg.modis.doy or 'unknown date'})"
+            imagery_attribution = "Imagery: NASA MODIS MCD43A4 (LP DAAC)."
+        elif tile_source == "viirs":
+            product = cfg.viirs.product or "VNP09GA"
+            imagery_label = f"VIIRS Corrected Reflectance ({product} {cfg.viirs.date or 'daily'})"
+            imagery_attribution = "Imagery: NASA VIIRS Corrected Reflectance (LP DAAC)."
+        elif tile_source == "copernicus":
+            imagery_label = "Copernicus Sentinel-2 Level-2A"
+            imagery_attribution = "Imagery: Copernicus Sentinel-2 (European Space Agency)."
+        elif tile_source == "sentinel2":
+            imagery_label = "Sentinel-2 L2A (Microsoft Planetary Computer)"
+            imagery_attribution = "Imagery: Copernicus Sentinel-2 (European Space Agency)."
+        elif tile_source == "gsi_orthophotos":
+            imagery_label = "GSI Seamless Orthophoto"
+            imagery_attribution = "Imagery: Geospatial Information Authority of Japan (GSI) Seamless Orthophotography."
+        elif tile_source == "hls":
+            imagery_label = "Harmonized Landsat and Sentinel-2 (HLS) v2"
+            imagery_attribution = "Imagery: HLS v2.0 (NASA/USGS)."
+            landsat_fallback = _hls_used_landsat_fallback(cfg, args.plan_region)
+            if landsat_fallback:
+                # the mosaic filled cloud gaps from the Landsat fallback collection
+                imagery_attribution += " Landsat imagery courtesy of the U.S. Geological Survey."
+        else:
+            imagery_label = "NASA Blue Marble Next Generation (2004)"
+            imagery_attribution = "Imagery: NASA Blue Marble (2004)."
 
-    mbtiles_meta = _read_mbtiles_metadata(mbtiles_path)
-    raw_bounds = mbtiles_meta.get("bounds")
-    if isinstance(raw_bounds, (list, tuple)) and len(raw_bounds) == 4:
-        bounds: tuple[float, float, float, float] = (
-            float(raw_bounds[0]),
-            float(raw_bounds[1]),
-            float(raw_bounds[2]),
-            float(raw_bounds[3]),
-        )
-    else:
-        bounds = (-180.0, -85.0511, 180.0, 85.0511)
-    minzoom = int(mbtiles_meta.get("minzoom") or 0)
-    maxzoom = int(mbtiles_meta.get("maxzoom") or cfg.processing.max_zoom)
-    if mbtiles_meta.get("center"):
-        center = tuple(mbtiles_meta["center"])
-    else:
-        # MBTiles from before the tile stage wrote a center: open on the middle
-        # of the bounds, at a zoom that has tiles (z2 for a global build).
-        center = default_center(bounds, minzoom, maxzoom)
-    if region_center is not None:
-        # the plan region names its own view: tokyo_land's bounds reach
-        # Ogasawara and put their middle in the open sea
-        try:
-            center = center_at(region_center, bounds, int(center[2]))
-        except ValueError as exc:
-            raise SystemExit(f"{args.plan_region}: {exc}") from None
-    tile_format = str(mbtiles_meta.get("format") or cfg.processing.tile_format)
+        mbtiles_meta = _read_mbtiles_metadata(mbtiles_path)
+        raw_bounds = mbtiles_meta.get("bounds")
+        if isinstance(raw_bounds, (list, tuple)) and len(raw_bounds) == 4:
+            bounds: tuple[float, float, float, float] = (
+                float(raw_bounds[0]),
+                float(raw_bounds[1]),
+                float(raw_bounds[2]),
+                float(raw_bounds[3]),
+            )
+        else:
+            bounds = (-180.0, -85.0511, 180.0, 85.0511)
+        minzoom = int(mbtiles_meta.get("minzoom") or 0)
+        maxzoom = int(mbtiles_meta.get("maxzoom", cfg.processing.max_zoom))
+        if mbtiles_meta.get("center"):
+            lon, lat, zoom = mbtiles_meta["center"]
+            center = center_at((lon, lat), bounds, min(maxzoom, max(minzoom, int(zoom))))
+        else:
+            # MBTiles from before the tile stage wrote a center: open on the middle
+            # of the bounds, at a zoom that has tiles (z2 for a global build).
+            center = default_center(bounds, minzoom, maxzoom)
+        if region_center is not None:
+            # the plan region names its own view: tokyo_land's bounds reach
+            # Ogasawara and put their middle in the open sea
+            try:
+                center = center_at(region_center, bounds, int(center[2]))
+            except ValueError as exc:
+                raise SystemExit(f"{args.plan_region}: {exc}") from None
+        tile_format = str(mbtiles_meta.get("format") or cfg.processing.tile_format)
 
-    # Only the BMNG pipeline composites GEBCO bathymetry and Natural Earth
-    # masks into the tiled raster; every other source is tiled on its own.
-    bmng_composite = tile_source not in {"modis", "viirs", "copernicus", "sentinel2", "gsi_orthophotos", "hls"}
-    if bmng_composite:
-        description = f"Global basemap composed from {imagery_label} and GEBCO bathymetry."
-        attribution = f"{imagery_attribution} Bathymetry: GEBCO 2024. Masks: Natural Earth 10m."
-    else:
         description = f"Basemap composed from {imagery_label}."
         attribution = imagery_attribution
+        if tile_source == "bmng":
+            attribution = "Imagery: NASA Blue Marble (2004). Image courtesy NASA Earth Observatory."
 
-    packaging.set_header_center(pmtiles_path, center)
+        packaging.set_header_center(pmtiles_path, center)
 
-    metadata = TileMetadata(
-        name=f"Planetarble {cfg.processing.gebco_year}",
-        description=description,
-        version=str(cfg.processing.gebco_year),
-        bounds=bounds,
-        center=center,
-        minzoom=minzoom,
-        maxzoom=maxzoom,
-        attribution=attribution,
-        format=tile_format,
-    )
-    tilejson_path = packaging.generate_tilejson(pmtiles_path, metadata)
-
-    manifest_path = (cfg.output_dir / "MANIFEST.json").resolve()
-    imagery_line = {
-        "modis": "- MODIS MCD43A4 BRDF-Corrected Reflectance (NASA LP DAAC).",
-        "viirs": "- VIIRS Corrected Reflectance (VNP09GA, NASA LP DAAC).",
-        "copernicus": "- Copernicus Sentinel-2 Level-2A (European Space Agency).",
-        "sentinel2": "- Copernicus Sentinel-2 Level-2A via Microsoft Planetary Computer.",
-        "gsi_orthophotos": "- Geospatial Information Authority of Japan Seamless Orthophotography.",
-        "hls": "- NASA/USGS Harmonized Landsat and Sentinel-2 (HLS) v2.0 via Microsoft Planetary Computer.",
-    }.get(tile_source, "- NASA Blue Marble Next Generation (2004).")
-    if tile_source == "hls" and landsat_fallback:
-        imagery_line += "\n- USGS Landsat Collection 2 Level-2 surface reflectance (cloud-gap fallback)."
-
-    if bmng_composite:
-        license_text = (
-            "Planetarble Distribution\n\n"
-            "Data Sources:\n"
-            f"{imagery_line}\n"
-            "- GEBCO 2024 Global Bathymetry Grid.\n"
-            "- Natural Earth 1:10m land/ocean/coastline layers.\n\n"
-            "Attribution:\n"
-            f"{imagery_attribution} Bathymetry courtesy of GEBCO Compilation Group. "
-            "Natural Earth data is in the public domain."
+        metadata = TileMetadata(
+            name=f"Planetarble {cfg.processing.gebco_year}",
+            description=description,
+            version=str(cfg.processing.gebco_year),
+            bounds=bounds,
+            center=center,
+            minzoom=minzoom,
+            maxzoom=maxzoom,
+            attribution=attribution,
+            format=tile_format,
         )
-    else:
-        license_text = (
-            "Planetarble Distribution\n\n"
-            "Data Sources:\n"
-            f"{imagery_line}\n\n"
-            "Attribution:\n"
-            f"{imagery_attribution}"
+        packaging.set_metadata(pmtiles_path, metadata.name, attribution)
+        packaging.verify(pmtiles_path)
+        tilejson_path = packaging.generate_tilejson(pmtiles_path, metadata)
+
+        manifest_path = (cfg.output_dir / "MANIFEST.json").resolve()
+        imagery_line = {
+            "modis": "- MODIS MCD43A4 BRDF-Corrected Reflectance (NASA LP DAAC).",
+            "viirs": "- VIIRS Corrected Reflectance (VNP09GA, NASA LP DAAC).",
+            "copernicus": "- Copernicus Sentinel-2 Level-2A (European Space Agency).",
+            "sentinel2": "- Copernicus Sentinel-2 Level-2A via Microsoft Planetary Computer.",
+            "gsi_orthophotos": "- Geospatial Information Authority of Japan Seamless Orthophotography.",
+            "hls": "- NASA/USGS Harmonized Landsat and Sentinel-2 (HLS) v2.0 via Microsoft Planetary Computer.",
+        }.get(tile_source, "- NASA Blue Marble Next Generation (2004).")
+        if tile_source == "hls" and landsat_fallback:
+            imagery_line += "\n- USGS Landsat Collection 2 Level-2 surface reflectance (cloud-gap fallback)."
+
+        license_text = f"Planetarble Distribution\n\nData Sources:\n{imagery_line}\n\nAttribution:\n{attribution}"
+        package_dir = packaging.create_distribution_package(
+            pmtiles_path,
+            tilejson_path=tilejson_path,
+            manifest_path=manifest_path,
+            license_text=license_text,
+            destination=cfg.output_dir / "distribution",
         )
-    package_dir = packaging.create_distribution_package(
-        pmtiles_path,
-        tilejson_path=tilejson_path,
-        manifest_path=manifest_path,
-        license_text=license_text,
-        destination=cfg.output_dir / "distribution",
-    )
 
     LOGGER.info("packaging outputs", extra={
         "mbtiles": str(mbtiles_path),
-        "pmtiles": str(pmtiles_path),
-        "tilejson": str(tilejson_path),
+        "pmtiles": str(pmtiles_destination),
+        "tilejson": str(tilejson_destination),
         "distribution": str(package_dir),
     })
     return 0

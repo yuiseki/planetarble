@@ -307,20 +307,25 @@ def _mbtiles(path: Path) -> Path:
     return path
 
 
+def _run_package(cmd, check):
+    if cmd[1] == "convert":
+        Path(cmd[-1]).write_bytes(b"new")
+
+
 def test_package_writes_name_and_attribution_then_converts(tmp_path: Path, monkeypatch) -> None:
     runs: List[List[str]] = []
-    monkeypatch.setattr("subprocess.run", lambda cmd, check: runs.append(cmd))
+    monkeypatch.setattr("subprocess.run", lambda cmd, check: (runs.append(cmd), _run_package(cmd, check)))
     planet = _mbtiles(tmp_path / "planet.mbtiles")
 
     out = _executor(tmp_path).package(planet, "planet_x", attribution="A; B")
 
     assert _metadata(planet) == {"name": "planet_x", "format": "webp", "attribution": "A; B"}
     assert out == (tmp_path / "out" / "distribution" / "planet_x.pmtiles").resolve()
-    assert runs == [["pmtiles", "convert", str(planet), str(out)]]
+    assert runs == [["pmtiles", "convert", str(planet), runs[0][-1]], ["pmtiles", "verify", runs[0][-1]]]
 
 
 def test_package_without_attribution_leaves_it_unset(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setattr("subprocess.run", lambda cmd, check: None)
+    monkeypatch.setattr("subprocess.run", _run_package)
     planet = _mbtiles(tmp_path / "planet.mbtiles")
     _executor(tmp_path).package(planet, "planet_x")
     assert "attribution" not in _metadata(planet)
@@ -331,12 +336,12 @@ def test_package_replaces_an_existing_output(tmp_path: Path, monkeypatch) -> Non
     out.parent.mkdir(parents=True)
     out.write_bytes(b"stale")
     existed_during_convert: List[bool] = []
-    monkeypatch.setattr("subprocess.run", lambda cmd, check: existed_during_convert.append(out.exists()))
+    monkeypatch.setattr("subprocess.run", lambda cmd, check: (existed_during_convert.append(out.exists()), _run_package(cmd, check)))
 
     _executor(tmp_path).package(_mbtiles(tmp_path / "planet.mbtiles"), "planet_x")
 
-    # pmtiles convert refuses to overwrite, so the stale file must be gone first
-    assert existed_during_convert == [False]
+    assert existed_during_convert == [True, True]
+    assert out.read_bytes() == b"new"
 
 
 # --- Sentinel-2 ---------------------------------------------------------------

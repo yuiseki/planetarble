@@ -3,31 +3,97 @@
 from __future__ import annotations
 
 import argparse
+import json
+import subprocess
 from pathlib import Path
 
-from planetarble.core.models import ProcessingConfig
+from planetarble.core.models import ProcessingConfig, TileMetadata
 from planetarble.logging import get_logger
+from planetarble.packaging.manager import PackagingManager, stage_release
 from planetarble.tiling import PmtilesTilingManager
 from planetarble.tiling.mbtiles import merge_mbtiles, union_mbtiles
 
 LOGGER = get_logger(__name__)
 
 
+def _compatible_raster(path: Path) -> bool:
+    if path.suffix.lower() not in {".tif", ".tiff"}:
+        return False
+    try:
+        info = json.loads(subprocess.check_output(["gdalinfo", "-json", str(path)], timeout=15))
+        bands = info["bands"]
+        gt = info["geoTransform"]
+        layout = info.get("metadata", {}).get("IMAGE_STRUCTURE", {})
+        return bool(
+            info["driverShortName"] == "GTiff"
+            and info["stac"]["proj:epsg"] in (4326, 3857)
+            and gt[1] > 0 and gt[5] < 0 and gt[2] == gt[4] == 0
+            and layout.get("COMPRESSION", "NONE") in {"NONE", "DEFLATE", "LZW"}
+            and layout.get("INTERLEAVE") == "PIXEL"
+            and [b["colorInterpretation"] for b in bands] in (
+                ["Red", "Green", "Blue"], ["Red", "Green", "Blue", "Alpha"])
+            and all(b["type"] == "Byte" and "noDataValue" not in b
+                    and ("mask" not in b or "ALPHA" in b["mask"]["flags"]) for b in bands)
+        )
+    except (OSError, subprocess.SubprocessError, KeyError, ValueError, IndexError, TypeError):
+        return False
+
+
+def _choose_backend(args: argparse.Namespace, available: bool) -> str:
+    kernel = args.resampling or ("bilinear" if args.tiler == "cosmotiler" else ProcessingConfig().resampling)
+    reason = ""
+    if args.tiler == "gdal":
+        reason = "GDAL requested"
+    elif not available:
+        reason = "cosmotiler unavailable"
+    elif kernel.lower() not in {"near", "nearest", "bilinear"}:
+        reason = f"unsupported --resampling {kernel}, use nearest or bilinear"
+    elif args.name or args.cluster or args.no_deduplication or args.bounds_mode == "global":
+        reason = "--name, --cluster, --no-deduplication and --bounds-mode global require GDAL"
+    elif args.tiler == "auto" and not _compatible_raster(args.input[0]):
+        reason = "unconfirmed GeoTIFF compatibility"
+    if not reason:
+        LOGGER.info("cosmotiler imagery selected, resampling=%s", kernel)
+        return "cosmotiler"
+    if args.tiler == "cosmotiler":
+        raise SystemExit(f"cosmotiler: {reason}")
+    if args.tile_size != 256:
+        raise SystemExit(f"--tile-size requires cosmotiler ({reason})")
+    LOGGER.info("GDAL selected: %s", reason)
+    return "gdal"
+
+
 def _handle_tiling_pmtiles(args: argparse.Namespace) -> int:
-    source_path = args.input.resolve()
-    if not source_path.exists():
-        raise SystemExit(f"Input raster not found: {source_path}")
+    inputs = [p.resolve() for p in args.input]
+    if args.output_name and (Path(args.output_name).name != args.output_name or args.output_name == ".."):
+        raise SystemExit("--output-name must be a filename stem")
+    panels = len(inputs) > 1
+    if panels:
+        if args.tiler != "cosmotiler" or not args.output_name:
+            raise SystemExit("BMNG panels require --tiler cosmotiler and --output-name")
+        expected = [f"world.topo.bathy.200408.{letter}{row}_geo.tif" for letter in "ABCD" for row in "12"]
+        inputs.sort(key=lambda p: p.name)
+        if [p.name for p in inputs] != expected:
+            raise SystemExit("Provide each NASA A1–D2 panel once. Missing: " +
+                             ", ".join(sorted(set(expected) - {p.name for p in inputs})))
+        args.attribution = args.attribution or "Image courtesy NASA Earth Observatory"
+    for path in inputs:
+        if not path.is_file():
+            raise SystemExit(f"Input raster not found: {path}")
+    source_path = inputs[0]
 
     output_dir = args.out.resolve()
     temp_dir = (args.temp_dir or (output_dir / "tmp")).resolve()
 
-    if not args.dry_run:
-        output_dir.mkdir(parents=True, exist_ok=True)
-        temp_dir.mkdir(parents=True, exist_ok=True)
-
     config = ProcessingConfig()
     min_zoom = args.min_zoom if args.min_zoom is not None else config.min_zoom
     max_zoom = args.max_zoom if args.max_zoom is not None else config.max_zoom
+    if min_zoom < 0 or max_zoom > 30:
+        raise SystemExit("--min-zoom and --max-zoom must be in 0..30")
+    if args.quality is not None and not 1 <= args.quality <= 100:
+        raise SystemExit("--quality must be in 1..100")
+    if args.tile_size not in (256, 512):
+        raise SystemExit("--tile-size must be 256 or 512")
     if max_zoom < min_zoom:
         raise SystemExit("--max-zoom must be greater than or equal to --min-zoom")
 
@@ -45,81 +111,90 @@ def _handle_tiling_pmtiles(args: argparse.Namespace) -> int:
         dry_run=args.dry_run,
     )
 
-    pmtiles_destination = output_dir / f"{source_path.stem}_{min_zoom}-{max_zoom}.pmtiles"
-    tiler_choice = getattr(args, "tiler", "gdal") or "gdal"
-    has_cosmo = bool(getattr(manager, "has_cosmotiler", lambda: False)())
-    if tiler_choice == "cosmotiler" and not has_cosmo:
-        raise SystemExit("cosmotiler requested via --tiler cosmotiler, but 'cosmotiler' was not found in PATH")
+    basename = args.output_name or f"{source_path.stem}_{min_zoom}-{max_zoom}"
+    pmtiles_destination = output_dir / f"{basename}.pmtiles"
+    use_cosmotiler = _choose_backend(
+        args, args.tiler != "gdal" and manager.has_cosmotiler()
+    ) == "cosmotiler"
 
-    use_cosmotiler = (tiler_choice == "cosmotiler") or (
-        tiler_choice == "auto" and has_cosmo and not args.dry_run
-    )
+    with stage_release(pmtiles_destination, args.dry_run) as staged:
+        if use_cosmotiler:
+            pmtiles_path = manager.build_pmtiles_cosmotiler(
+                source_path,
+                destination=staged,
+                min_zoom=min_zoom,
+                max_zoom=max_zoom,
+                tile_format=tile_format,
+                quality=tile_quality,
+                resampling=args.resampling or "bilinear",
+                tile_size=args.tile_size,
+                additional_inputs=tuple(inputs[1:]),
+                center=(0, 0, max(min_zoom, min(2, max_zoom))) if panels else None,
+                attribution=attribution,
+            )
+            manager.verify(pmtiles_path)
+            header = manager.show_header(pmtiles_path)
+            if header:
+                LOGGER.info("pmtiles header", extra=header)
+            if panels and not args.dry_run:
+                expected_count = sum(4 ** z for z in range(min_zoom, max_zoom + 1))
+                # PMTiles v3 stores the addressed count separately from deduplicated entries.
+                with staged.open("rb") as archive:
+                    archive.seek(72)
+                    count = int.from_bytes(archive.read(8), "little")
+                if count != expected_count:
+                    raise SystemExit(f"Expected {expected_count} addressed tiles for the global mosaic")
+                meta = TileMetadata(
+                    name=basename, description="NASA Blue Marble Next Generation", version="2004-08",
+                    bounds=tuple(header["bounds"]), center=tuple(header["center"]),
+                    minzoom=min_zoom, maxzoom=max_zoom, format=tile_format.lower(), attribution=attribution,
+                )
+                PackagingManager().generate_tilejson(staged, meta)
+                staged.with_suffix(".LICENSE_AND_CREDITS.txt").write_text(attribution + "\n", encoding="utf-8")
+            return 0
 
-    if use_cosmotiler:
-        pmtiles_path = manager.build_pmtiles_cosmotiler(
+        zxy_dir = manager.build_zxy(
             source_path,
-            destination=pmtiles_destination,
             min_zoom=min_zoom,
             max_zoom=max_zoom,
             tile_format=tile_format,
             quality=tile_quality,
             resampling=resampling,
-            tile_size=getattr(args, "tile_size", 256),
-            attribution=attribution,
         )
+
+        mbtiles_path = manager.pack_mbtiles(
+            zxy_dir,
+            source_path=source_path,
+            tile_format=tile_format,
+            min_zoom=min_zoom,
+            max_zoom=max_zoom,
+            name=name,
+            attribution=attribution,
+            bounds_mode=args.bounds_mode,
+        )
+
+        pmtiles_path = manager.convert_pmtiles(
+            mbtiles_path,
+            destination=staged,
+            deduplicate=deduplicate,
+            cluster=args.cluster,
+        )
+
         manager.verify(pmtiles_path)
         header = manager.show_header(pmtiles_path)
         if header:
             LOGGER.info("pmtiles header", extra=header)
+
         if not args.dry_run:
             LOGGER.info(
                 "pmtiles build complete",
-                extra={"pmtiles": str(pmtiles_path), "tiler": "cosmotiler"},
+                extra={
+                    "pmtiles": str(pmtiles_destination),
+                    "mbtiles": str(mbtiles_path),
+                    "zxy_dir": str(zxy_dir),
+                },
             )
         return 0
-
-    zxy_dir = manager.build_zxy(
-        source_path,
-        min_zoom=min_zoom,
-        max_zoom=max_zoom,
-        tile_format=tile_format,
-        quality=tile_quality,
-        resampling=resampling,
-    )
-
-    mbtiles_path = manager.pack_mbtiles(
-        zxy_dir,
-        source_path=source_path,
-        tile_format=tile_format,
-        min_zoom=min_zoom,
-        max_zoom=max_zoom,
-        name=name,
-        attribution=attribution,
-        bounds_mode=args.bounds_mode,
-    )
-
-    pmtiles_path = manager.convert_pmtiles(
-        mbtiles_path,
-        destination=pmtiles_destination,
-        deduplicate=deduplicate,
-        cluster=args.cluster,
-    )
-
-    manager.verify(pmtiles_path)
-    header = manager.show_header(pmtiles_path)
-    if header:
-        LOGGER.info("pmtiles header", extra=header)
-
-    if not args.dry_run:
-        LOGGER.info(
-            "pmtiles build complete",
-            extra={
-                "pmtiles": str(pmtiles_path),
-                "mbtiles": str(mbtiles_path),
-                "zxy_dir": str(zxy_dir),
-            },
-        )
-    return 0
 
 
 def _handle_merge_mbtiles(args: argparse.Namespace) -> int:
@@ -206,7 +281,9 @@ def register_tiling(subcommands: argparse._SubParsersAction) -> None:
         help="Convert a raster into PMTiles via XYZ and MBTiles",
     )
     tiling_pmtiles.set_defaults(handler=_handle_tiling_pmtiles)
-    tiling_pmtiles.add_argument("--input", type=Path, required=True, help="Source raster path")
+    tiling_pmtiles.add_argument("--input", type=Path, action="append", required=True,
+                                help="Source raster, repeat for all eight NASA BMNG panels")
+    tiling_pmtiles.add_argument("--output-name", help="Output stem, required for multiple inputs")
     tiling_pmtiles.add_argument(
         "--out",
         type=Path,

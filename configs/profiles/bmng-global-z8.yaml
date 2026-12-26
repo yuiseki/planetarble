@@ -1,5 +1,5 @@
-# Recipe: global BMNG 500m basemap, z0-8 (native resolution limit), GEBCO ocean hillshade.
-# Requires: BMNG 500m panels, GEBCO grid, Natural Earth (acquire downloads all).
+# Recipe: global BMNG 500m basemap, z0-8 (native resolution limit), NASA topo+bathy.
+# Requires: NASA BMNG 500m panels.
 # data/tmp/output resolve relative to the directory that holds this file, not
 # the current directory, so copy it into your workspace and run it from there:
 #   cp configs/profiles/bmng-global-z8.yaml workspace/ && cd workspace
@@ -11,6 +11,7 @@ data_dir: data
 temp_dir: tmp
 output_dir: output
 processing:
+  bmng_auxiliary: false
   bmng_resolution: "500m"
   gebco_year: 2024
   min_zoom: 0
@@ -18,7 +19,7 @@ processing:
   resampling: "lanczos"
   tile_format: "JPEG"
   tile_quality: 95
-  tile_name: "Planetarble HLS Mosaic"
+  tile_name: "Planetarble NASA Blue Marble"
   tile_attribution: ""
   gdal_num_threads: "ALL_CPUS"
   gdal_cachemax: "50%"
@@ -209,7 +210,7 @@ hls:
       end_month: 4
       end_day: 30
 ocean:
-  enabled: true
+  enabled: false
   source_id: "etopo_2022_15s_bedrock_cog"
   depth_color_ramp: "planetarble:ocean/depth_ramp.json"
   apply_hillshade: true

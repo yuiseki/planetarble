@@ -13,7 +13,7 @@ Planetarble は、完全にオープンなデータだけから地球規模の�
 3. tile: モザイクを MBTiles のタイルピラミッドに切ります。
 4. package: MBTiles を PMTiles に変換し、TileJSON と出典のファイルを添えて配布用にまとめます。
 
-どの画像を使うかは `processing.tile_source` で選びます。`hls` (設定しないときの既定。HLS v2 の 30 m 画像)、`bmng` (BMNG と GEBCO と Natural Earth による全球の地図)、`sentinel2` (Microsoft Planetary Computer の Sentinel-2 L2A)、`gsi_orthophotos` (国土地理院のシームレス空中写真) のほか、試験的な `modis`、`viirs`、`copernicus` があります。
+どの画像を使うかは `processing.tile_source` で選びます。`hls` (設定しないときの既定。HLS v2 の 30 m 画像)、`bmng` (NASA の全球画像)、`sentinel2` (Microsoft Planetary Computer の Sentinel-2 L2A)、`gsi_orthophotos` (国土地理院のシームレス空中写真) のほか、試験的な `modis`、`viirs`、`copernicus` があります。
 
 ## 5 分で試す
 
@@ -74,11 +74,11 @@ source .venv/bin/activate
 # そのため、プロファイルを作業ディレクトリにコピーしてから使う
 mkdir -p workspace && cp configs/profiles/bmng-global-z8.yaml workspace/ && cd workspace
 
-# BMNG 500 m、GEBCO、Natural Earth と (ocean.enabled なら) ETOPO を取得し、output/MANIFEST.json を書く
+# NASA BMNG 500 m の8面 を取得し、output/MANIFEST.json を書く
 # (aria2c が PATH にあれば再開できるダウンロードに使う。--no-aria2 で無効にできる)
 planetarble acquire --config bmng-global-z8.yaml
 
-# モザイク、陰影、正規化 (--dry-run を付けるとコマンドを表示するだけ)
+# モザイク、正規化 (--dry-run を付けるとコマンドを表示するだけ)
 planetarble process --config bmng-global-z8.yaml
 
 # output/tiling/planet_2024_8z.mbtiles を作る
@@ -93,9 +93,11 @@ planetarble serve --pmtiles output/distribution/planet_2024_8z.pmtiles --open
 
 パッケージを入れずに動かすときは、リポジトリの直下で `PYTHONPATH=src python -m planetarble.cli.main` を使います。
 
-用意してあるレシピは `bmng-global-z8.yaml` (全球 BMNG 500 m と GEBCO の海、ズーム 0-8)、`hls-regional-z11.yaml` (都道府県や miniplanet ごとの HLS v2、ズーム 11)、`sentinel2-tokyo-z14.yaml` (東京周辺の Sentinel-2 L2A、ズーム 14) です。コピーして自分の設定を作ってください。`configs/base/pipeline.yaml` は開発者の作業用の設定で、今は国土地理院の空中写真を選んでいるため、全球のパイプラインの出発点には向きません。`ocean.enabled` が true のとき、`planetarble acquire` は NOAA ETOPO 2022 の 15 秒角の GeoTIFF (圧縮で約 9 GB) も取得します。`gsi_orthophotos` のときは何も取得しません。国土地理院のタイルは `planetarble process` が直接取りに行くためです。
+用意してあるレシピは `bmng-global-z8.yaml` (全球 BMNG 500 m、NASA の海底地形入り画像、ズーム 0-8)、`hls-regional-z11.yaml` (都道府県や miniplanet ごとの HLS v2、ズーム 11)、`sentinel2-tokyo-z14.yaml` (東京周辺の Sentinel-2 L2A、ズーム 14) です。コピーして自分の設定を作ってください。`configs/base/pipeline.yaml` は開発者の作業用の設定で、今は国土地理院の空中写真を選んでいるため、全球のパイプラインの出発点には向きません。`ocean.enabled` が true のとき、`planetarble acquire` は NOAA ETOPO 2022 の 15 秒角の GeoTIFF (圧縮で約 9 GB) も取得します。`gsi_orthophotos` のときは何も取得しません。国土地理院のタイルは `planetarble process` が直接取りに行くためです。
 
 地域ごとの HLS の作り方、AOI ごとに高解像度の画像を重ねる `planetarble build`、画質の調整は、英語版の `README.md` を参照してください。
+
+BMNG 用レシピは `processing.bmng_auxiliary: false` で補助データの取得と処理を省きます。従来の設定では補助データも用意しますが、正規化した画像には合成しません。[Cosmotiler で8面から直接生成する試験手順](docs/operations/pmtiles_tiling.md)もあります。
 
 ## キャッシュと再ダウンロード
 
@@ -110,7 +112,7 @@ planetarble serve --pmtiles output/distribution/planet_2024_8z.pmtiles --open
 
 - 再現性を保ったまま、地図全体をより高い解像度にする。
 - 新しい画像が必要な地域だけを更新する仕組みを作る。
-- 見た目の差分を自動で比べる検査を足し、`planetarble tiling pmtiles` と同じように `planetarble package` でも `pmtiles verify` を走らせる。
+- 見た目の差分を自動で比べる検査を足す。現在は `package`、`build`、`tiling pmtiles` で新規生成した地図を配布前に検証します。
 
 ## 必要要件
 

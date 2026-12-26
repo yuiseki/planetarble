@@ -417,7 +417,7 @@
        "help": "show this help message and exit"
       },
       {
-       "kind": "_StoreAction",
+       "kind": "_AppendAction",
        "options": [
         "--input"
        ],
@@ -428,7 +428,21 @@
        "type": "Path",
        "choices": null,
        "metavar": null,
-       "help": "Source raster path"
+       "help": "Source raster, repeat for all eight NASA BMNG panels"
+      },
+      {
+       "kind": "_StoreAction",
+       "options": [
+        "--output-name"
+       ],
+       "dest": "output_name",
+       "required": false,
+       "nargs": null,
+       "default": "None",
+       "type": null,
+       "choices": null,
+       "metavar": null,
+       "help": "Output stem, required for multiple inputs"
       },
       {
        "kind": "_StoreAction",

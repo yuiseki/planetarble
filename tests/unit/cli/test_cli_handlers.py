@@ -423,7 +423,7 @@ def test_tile_bmng_uses_first_normalized_cog(patch_cli, tmp_path, use_cfg, fake,
     ]
 
 
-def test_tile_skips_valid_mbtiles(patch_cli, tmp_path, use_cfg, fake, monkeypatch) -> None:
+def test_tile_regenerates_untracked_mbtiles(patch_cli, tmp_path, use_cfg, fake, monkeypatch) -> None:
     cfg = _cfg(tmp_path, "bmng")
     use_cfg(cfg)
     _touch(cfg.output_dir / "processing" / "a_normalized_cog.tif")
@@ -431,7 +431,7 @@ def test_tile_skips_valid_mbtiles(patch_cli, tmp_path, use_cfg, fake, monkeypatc
     patch_cli("_is_valid_mbtiles", lambda path: True)
 
     assert cli.main(["tile"]) == 0
-    assert tiler.method_calls == []
+    tiler.create_mbtiles.assert_called_once()
 
 
 @pytest.mark.parametrize(
@@ -939,3 +939,18 @@ def test_nasa_only(tmp_path, use_cfg, fake):
     proc = fake("ProcessingManager").return_value
     assert cli.main(["process"]) == 0
     assert _names(proc) == ["compose_bmng_panels", "normalize_bmng", "create_cog"]
+
+
+def test_tile_invalidates_same_path(tmp_path, use_cfg, fake, patch_cli):
+    cfg = _cfg(tmp_path, "bmng")
+    use_cfg(cfg)
+    source = _touch(cfg.output_dir / "processing" / "a_normalized_cog.tif")
+    manager = fake("TilingManager").return_value
+    manager.create_mbtiles.side_effect = lambda src, destination: _touch(destination)
+    patch_cli("_is_valid_mbtiles", lambda p: p.exists())
+    for quality in ["81", "81", "84"]:
+        cli.main(["tile", "--quality", quality])
+    assert manager.create_mbtiles.call_count == 2
+    source.write_bytes(b"y")
+    cli.main(["tile", "--quality", "84"])
+    assert manager.create_mbtiles.call_count == 3

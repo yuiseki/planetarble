@@ -246,6 +246,7 @@ def test_build_base_reencodes_the_whole_world_once(tmp_path: Path, monkeypatch) 
 
     monkeypatch.setattr(executor_module, "composite_overzoom", fake_composite)
     ex = _executor(tmp_path)
+    (tmp_path / "base.mbtiles").write_bytes(b"original")
     first = ex.build_base(ex._spec.base)
     second = ex.build_base(ex._spec.base)
 
@@ -261,11 +262,13 @@ def test_stack_composites_the_sources_over_the_aoi(tmp_path: Path, monkeypatch) 
     seen: Dict[str, Any] = {}
 
     def fake_composite(sources, dest, **kwargs):
+        dest.write_bytes(b"result")
         seen.update(kwargs, sources=sources, dest=dest)
         return dest
 
     monkeypatch.setattr(executor_module, "composite_overzoom", fake_composite)
     ex = _executor(tmp_path)
+    monkeypatch.setattr(executor_module, "_regional_digest", lambda *args: "abc")
     out = ex.stack(["a.mbtiles", "b.mbtiles"], list(BBOX), 10, 16)
 
     assert seen["sources"] == [Path("a.mbtiles"), Path("b.mbtiles")]
@@ -433,3 +436,70 @@ def test_prefetch_downloads_sentinel2_assets_only(tmp_path: Path, fake_processin
 
     assert ex.prefetch_overlay(ex._spec.overlays[0]) == "stats"
     assert [call[0] for call in FakeProcessingManager.instances[0].calls] == ["manifest", "prefetch"]
+
+
+def test_stack_reuses_only_unchanged_pixels(tmp_path, monkeypatch):
+    source = tmp_path / "regional.mbtiles"
+    with sqlite3.connect(source) as db:
+        db.execute("CREATE TABLE tiles (zoom_level, tile_column, tile_row, tile_data)")
+        db.execute("INSERT INTO tiles VALUES (2,0,3,x'41')")
+        db.execute("INSERT INTO tiles VALUES (2,3,0,x'42')")
+    calls = []
+
+    def composite(sources, dest, **kwargs):
+        calls.append(dest)
+        dest.write_bytes(b"stack")
+        return dest
+
+    monkeypatch.setattr(executor_module, "composite_overzoom", composite)
+    ex = _executor(tmp_path)
+    region = (-170, 70, -155, 75)
+    ex.stack([source], region, 3, 4)
+    with sqlite3.connect(source) as db:
+        db.execute("UPDATE tiles SET tile_data=x'43' WHERE tile_column=3")
+    ex.stack([source], region, 3, 4)
+    assert len(calls) == 1
+    with sqlite3.connect(source) as db:
+        db.execute("UPDATE tiles SET tile_data=x'44' WHERE tile_column=0")
+    ex.stack([source], region, 3, 4)
+    assert len(calls) == 2
+
+
+def test_incremental_overlap_matches_clean_stack(tmp_path):
+    import io
+
+    from PIL import Image
+
+    def write_tile(path, x, y, color):
+        buf = io.BytesIO()
+        Image.new("RGBA", (32, 32), color).save(buf, format="PNG")
+        with sqlite3.connect(path) as db:
+            db.execute("CREATE TABLE IF NOT EXISTS tiles (zoom_level, tile_column, tile_row, tile_data)")
+            db.execute("DELETE FROM tiles")
+            db.execute("INSERT INTO tiles VALUES (2,?,?,?)", (x, y, buf.getvalue()))
+
+    a, b, c = [tmp_path / f"{letter}.mbtiles" for letter in "abc"]
+    write_tile(a, 0, 3, "red")
+    write_tile(b, 0, 3, (0, 255, 0, 128))
+    write_tile(c, 3, 0, "blue")
+    old = _executor(tmp_path / "old")
+    clean = _executor(tmp_path / "new")
+    west, east = (-170, 70, -155, 75), (155, -75, 170, -70)
+
+    def render(executor):
+        return [executor.stack([a], west, 2, 2), executor.stack([a, b], west, 2, 2),
+                executor.stack([a, b, c], east, 2, 2)]
+
+    def pixels(path):
+        with sqlite3.connect(path) as db:
+            return db.execute("SELECT * FROM tiles").fetchall()
+
+    original = render(old)
+    initial = list(map(pixels, original))
+    untouched = original[2].stat().st_mtime_ns
+    write_tile(a, 1, 1, "yellow")
+    refreshed = render(old)
+    assert refreshed[2].stat().st_mtime_ns == untouched
+    assert pixels(refreshed[0]) == []
+    assert pixels(refreshed[1]) != initial[1]
+    assert list(map(pixels, refreshed)) == list(map(pixels, render(clean)))

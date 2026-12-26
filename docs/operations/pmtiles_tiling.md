@@ -118,3 +118,20 @@ to inspect individual tiles or view the tileset in MapLibre GL via the built-in 
 - Metadata bounds default to the raster extent in WGS84; for cropped datasets ensure reprojected bounds suit your application.
 - Very large zoom ranges (≥12) will generate tens of millions of tiles; plan temporary disk usage accordingly.
 - `bounds-mode` currently supports only `auto` and `global`. Future work may add manual bounds or mask-aware clipping.
+
+## Reusing regional work
+
+`tile` reuses a valid MBTiles file only with a matching `.recipe` sidecar.
+The key includes the input content hash, processing options, region center
+and tool identities. The first run after upgrading will rebuild untracked
+artifacts. Hashing reads the raster, including during a preview. `package`
+uses the local MBTiles file identity, size and modification time plus config
+and manifest state. Use `--force` to bypass reuse for either command.
+
+For `build`, keep the work directory across runs. The executor still resolves
+each area and prepares its COG, allowing the adapter to refresh its inputs.
+Unchanged COGs can reuse their tiled output. Each stack includes the ordered
+tile bytes for its footprint and coarser ancestors in its key. A change outside
+the footprint leaves the stack reusable. The output merges start again from
+the base so removed imagery disappears. Final merging and packaging still
+run. Keep one writer per work directory.

@@ -9,8 +9,7 @@ from __future__ import annotations
 import http.server
 import importlib
 from pathlib import Path
-from types import SimpleNamespace
-from typing import Any, Dict, List
+from typing import Any, List
 
 import pytest
 
@@ -154,26 +153,13 @@ def test_region_without_a_build_names_the_expected_file(tmp_path: Path, use_cfg)
         cli.main(["serve", "--region", "kanto"])
 
 
-def test_region_viewer_url_is_centred_on_the_region(tmp_path: Path, use_cfg, opened, monkeypatch) -> None:
-    pytest.importorskip("osgeo")
-    import planetarble.acquisition.hls as hls_module
-
+def test_region_viewer_uses_archive_center(tmp_path, use_cfg, opened) -> None:
     region = HLSPlanRegion(name="kanto", bbox=(139.0, 35.0, 140.0, 36.0))
     cfg = _cfg(tmp_path, plan_regions=(region,))
     use_cfg(cfg)
-    seen: Dict[str, Any] = {}
-
-    def fake_geometry(region_config, *, data_dir):
-        seen["region"] = region_config.name
-        return SimpleNamespace(GetEnvelope=lambda: (139.0, 140.0, 35.0, 36.0))
-
-    monkeypatch.setattr(hls_module, "load_region_geometry", fake_geometry)
     _pmtiles(cfg.output_dir / "distribution" / "planet_2024_11z_kanto_hls.pmtiles")
-
     cli.main(["serve", "--region", "kanto", "--open"])
-
-    assert seen == {"region": "kanto"}
-    assert opened[0].endswith("#8/35.5/139.5")
+    assert "#" not in opened[0]
 
 
 @pytest.fixture

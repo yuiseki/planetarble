@@ -11,13 +11,17 @@ with the toolchain, not in unit tests.
 
 from __future__ import annotations
 
-from dataclasses import replace
+import sqlite3
+from contextlib import closing
+from dataclasses import asdict, replace
 from pathlib import Path
 from typing import List
 
+from planetarble.core import reuse
 from planetarble.core.models import HLSPlanRegion, ProcessingConfig
 from planetarble.packaging.manager import PackagingManager, stage_release
 from planetarble.tiling.mbtiles import (
+    _xyz_tile,
     composite_overzoom,
     merge_mbtiles,
     set_mbtiles_metadata,
@@ -26,6 +30,27 @@ from planetarble.tiling.pmtiles import PmtilesTilingManager
 
 from .sources import SOURCE_REGISTRY
 from .spec import BaseSpec, Overlay, PipelineSpec
+
+
+def _regional_digest(path: Path, bbox, max_zoom: int) -> str:
+    """Include all pixels the compositor can read, including overzoom ancestors."""
+    import hashlib
+
+    west, south, east, north = bbox
+    result = hashlib.sha256()
+    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+        for z in range(max_zoom + 1):
+            x0, y0 = _xyz_tile(west, north, z)
+            x1, y1 = _xyz_tile(east, south, z)
+            top = (1 << z) - 1
+            for x, y, data in db.execute(
+                "SELECT tile_column,tile_row,tile_data FROM tiles WHERE zoom_level=? "
+                "AND tile_column BETWEEN ? AND ? AND tile_row BETWEEN ? AND ? ORDER BY tile_column,tile_row",
+                (z, x0, x1, top - y1, top - y0),
+            ):
+                result.update(f"{z}/{x}/{y}/{len(data)}:".encode())
+                result.update(data)
+    return result.hexdigest()
 
 
 class DefaultPlanetExecutor:
@@ -56,7 +81,8 @@ class DefaultPlanetExecutor:
     # --- base -------------------------------------------------------------
     def build_base(self, base: BaseSpec) -> Path:
         out = self._work / "base_webp.mbtiles"
-        if out.exists():
+        key = reuse.recipe(asdict(base), reuse.content(self._base_src), self._tile_size, self._tile_format, self._quality)
+        if reuse.matches(out, key):
             return out
         # re-encode the cached global base to the target format (webp) so the
         # whole planet is one tile type
@@ -66,12 +92,21 @@ class DefaultPlanetExecutor:
             min_zoom=0, max_zoom=base.max_zoom,
             tile_format=self._tile_format, quality=self._quality, tile_size=self._tile_size,
         )
+        reuse.record(out, key)
         return out
 
     # --- overlays ---------------------------------------------------------
     def build_overlay_source(self, overlay: Overlay, resolved) -> Path:
         cog = self._build_overlay_cog(overlay, resolved)
-        return self._tile_to_mbtiles(cog, overlay)
+        previous = self._work / f"tile_{overlay.name}" / "tmp" / (
+            f"{overlay.name}_alpha_{overlay.min_zoom or 0}-{overlay.max_zoom}.mbtiles")
+        key = reuse.recipe(asdict(overlay), reuse.content(cog), self._tile_format, self._quality,
+                           self.overlay_credits.get(overlay.name))
+        if reuse.matches(previous, key):
+            return previous
+        tiled = self._tile_to_mbtiles(cog, overlay)
+        reuse.record(tiled, key)
+        return tiled
 
     def _build_overlay_cog(self, overlay: Overlay, resolved) -> Path:
         if overlay.source == "openaerialmap":
@@ -277,12 +312,19 @@ class DefaultPlanetExecutor:
 
     # --- compose ----------------------------------------------------------
     def stack(self, sources: List[Path], aoi_bbox, min_zoom: int, max_zoom: int) -> Path:
-        dest = self._work / f"stack_{min_zoom}_{max_zoom}_{abs(hash(tuple(map(str, sources)))) % 100000}.mbtiles"
-        return composite_overzoom(
-            [Path(s) for s in sources], dest,
-            aoi_bbox=tuple(aoi_bbox), min_zoom=min_zoom, max_zoom=max_zoom,
+        paths = [Path(s) for s in sources]
+        identity = reuse.digest(paths, aoi_bbox)[:24]
+        dest = self._work / f"stack_{min_zoom}_{max_zoom}_{identity}.mbtiles"
+        key = reuse.recipe([_regional_digest(p, aoi_bbox, max_zoom) for p in paths],
+                           aoi_bbox, min_zoom, max_zoom, self._tile_format, self._quality, self._tile_size)
+        if reuse.matches(dest, key):
+            return dest
+        composite_overzoom(
+            paths, dest, aoi_bbox=tuple(aoi_bbox), min_zoom=min_zoom, max_zoom=max_zoom,
             tile_format=self._tile_format, quality=self._quality, tile_size=self._tile_size,
         )
+        reuse.record(dest, key)
+        return dest
 
     def merge(self, base_mbtiles: Path, overlay_mbtiles: Path) -> Path:
         dest = self._work / f"merged_{Path(overlay_mbtiles).stem}.mbtiles"

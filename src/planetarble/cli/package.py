@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import argparse
 import json
+from dataclasses import asdict
 from pathlib import Path
 from typing import Optional
 
 from planetarble.config import PipelineConfig, load_config
+from planetarble.core import reuse
 from planetarble.core.models import TileMetadata
 from planetarble.logging import get_logger, log_skip
 from planetarble.packaging import PackagingManager
@@ -53,12 +55,25 @@ def _handle_package(args: argparse.Namespace) -> int:
         mbtiles_path = mbtiles_candidates[0]
 
     pmtiles_name = args.pmtiles_name or f"planet_{cfg.processing.gebco_year}_{cfg.processing.max_zoom}z.pmtiles"
+    if Path(pmtiles_name).name != pmtiles_name or not pmtiles_name.endswith(".pmtiles"):
+        raise SystemExit("--pmtiles-name requires a filename ending in .pmtiles")
     pmtiles_destination = tiling_dir / pmtiles_name
     tilejson_destination = pmtiles_destination.with_suffix(".tilejson.json")
     dist = cfg.output_dir / "distribution" / pmtiles_name
-    if (not args.force and _is_valid_pmtiles(pmtiles_destination) and _is_valid_tilejson(tilejson_destination)
-            and dist.is_file() and dist.with_suffix(".tilejson.json").is_file()
-            and dist.with_suffix(".LICENSE_AND_CREDITS.txt").is_file()):
+    manifest = cfg.output_dir / "MANIFEST.json"
+    scenes = _resolve_hls_scene_manifest_path(cfg, args.plan_region)
+    key = reuse.recipe(mbtiles_path, reuse.stamp(mbtiles_path), asdict(cfg), args.plan_region,
+                       [reuse.stamp(f) for f in (manifest, scenes) if f.is_file()])
+    if (
+        not args.force
+        and reuse.matches(pmtiles_destination, key)
+        and _is_valid_pmtiles(pmtiles_destination)
+        and _is_valid_tilejson(tilejson_destination)
+        and _is_valid_pmtiles(dist)
+        and _is_valid_tilejson(dist.with_suffix(".tilejson.json"))
+        and dist.with_suffix(".LICENSE_AND_CREDITS.txt").is_file()
+        and (not manifest.exists() or (dist.parent / manifest.name).is_file())
+    ):
         log_skip(
             LOGGER,
             phase="package",
@@ -172,6 +187,8 @@ def _handle_package(args: argparse.Namespace) -> int:
             destination=cfg.output_dir / "distribution",
         )
 
+    if not args.dry_run and pmtiles_destination.exists():
+        reuse.record(pmtiles_destination, key)
     LOGGER.info("packaging outputs", extra={
         "mbtiles": str(mbtiles_path),
         "pmtiles": str(pmtiles_destination),

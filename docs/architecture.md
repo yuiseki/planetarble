@@ -24,6 +24,7 @@ configs/
 src/planetarble/
 - __init__.py — lazy exports of the main managers and config types
 - config/loader.py — YAML/JSON loading into dataclasses; rejects unknown keys and wrong scalar types
+- core/reuse.py — content hashes, tool and recipe keys, and atomic completion records for cached artifacts
 - core/models.py — config and metadata dataclasses shared by every module
 - logging/ — structured logging (`configure_logging`, `log_step`, `log_skip`)
 - acquisition/ — downloads and planning: asset catalog and manifest, BMNG/GEBCO/Natural Earth, HLS planning and STAC search (hls.py), Sentinel-2 (sentinel_2.py), Microsoft Planetary Computer (mpc.py), Copernicus WMS, GSI tiles and mokuroku, OpenAerialMap, miniplanets

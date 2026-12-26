@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import argparse
+from dataclasses import asdict
 from pathlib import Path
 
 from planetarble.config import load_config
+from planetarble.core import reuse
 from planetarble.logging import get_logger, log_skip
 from planetarble.tiling import TilingManager
 from planetarble.tiling.mbtiles import set_center
@@ -119,16 +121,19 @@ def _handle_tile(args: argparse.Namespace) -> int:
             / "tiling"
             / f"planet_{cfg.processing.gebco_year}_{cfg.processing.max_zoom}z.mbtiles"
         )
-    if _is_valid_mbtiles(mbtiles_destination) and not args.force:
+    configured_center = (_hls_region_center(cfg, args.plan_region or cfg.hls.plan_region)
+                         if tile_source == "hls" else None)
+    key = reuse.recipe(source_raster, reuse.content(source_raster), asdict(cfg.processing), configured_center)
+    if not args.force and reuse.matches(mbtiles_destination, key) and _is_valid_mbtiles(mbtiles_destination):
         log_skip(LOGGER, phase="tile", reason="valid MBTiles", path=str(mbtiles_destination))
         return 0
-    if args.force and mbtiles_destination.exists() and not args.dry_run:
-        mbtiles_destination.unlink()
+    LOGGER.info("building MBTiles for recipe %s", key)
     mbtiles_path = manager.create_mbtiles(source_raster, destination=mbtiles_destination)
-    if tile_source == "hls" and not args.dry_run:
-        region_center = _hls_region_center(cfg, args.plan_region or cfg.hls.plan_region)
-        if region_center is not None:
-            set_center(mbtiles_path, region_center)
+    if not args.dry_run:
+        if configured_center is not None:
+            set_center(mbtiles_path, configured_center)
+        if mbtiles_destination.is_file():
+            reuse.record(mbtiles_destination, key)
 
     LOGGER.info("tiling outputs", extra={
         "source": str(source_raster),

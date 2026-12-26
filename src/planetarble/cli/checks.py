@@ -204,7 +204,7 @@ def _is_valid_pmtiles(path: Path) -> bool:
         return False
     pmtiles_cli = shutil.which("pmtiles")
     if pmtiles_cli is None:
-        return True
+        return False
     try:
         subprocess.run([pmtiles_cli, "verify", str(path)], check=True, capture_output=True)
     except subprocess.CalledProcessError:

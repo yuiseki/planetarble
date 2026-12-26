@@ -191,3 +191,18 @@ def test_projected_extent(tmp_path, monkeypatch):
 def test_preview_no_directories(tmp_path):
     _manager(tmp_path, dry_run=True)
     assert not list(tmp_path.iterdir())
+
+
+def test_old_cosmotiler_cannot_encode_requested_webp(tmp_path, monkeypatch):
+    monkeypatch.setattr("shutil.which", lambda tool: "/bin/cosmotiler")
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: subprocess.CompletedProcess([], 1, "", "usage: --quality"))
+    assert not _manager(tmp_path).has_cosmotiler(webp=True)
+    assert _manager(tmp_path).has_cosmotiler(webp=False)
+
+
+@pytest.mark.parametrize(("epsg", "edge"), [(4326, 1.0), (3857, 111319.49079327357)])
+def test_known_crs_array_fallback(tmp_path, monkeypatch, epsg, edge):
+    _fake_gdalinfo(monkeypatch, {"stac": {"proj:epsg": epsg}, "cornerCoordinates": {
+        "upperLeft": [0, edge], "lowerLeft": [0, 0], "lowerRight": [edge, 0], "upperRight": [edge, edge]}})
+    bounds = _manager(tmp_path)._determine_bounds(tmp_path / "in.tif", mode="auto")
+    assert bounds == pytest.approx((0, 0, 1, 1 if epsg == 4326 else 0.999949235))

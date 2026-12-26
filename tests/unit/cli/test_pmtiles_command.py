@@ -40,6 +40,9 @@ def test_pmtiles_cli_invokes_manager(patch_cli, monkeypatch: pytest.MonkeyPatch,
             called["convert_pmtiles"] = kwargs
             return self._pmtiles
 
+        def check_tools(self, **kwargs):
+            pass
+
         def verify(self, pmtiles_path):  # type: ignore[no-untyped-def]
             called["verify"] = str(pmtiles_path)
 
@@ -97,13 +100,16 @@ def test_pmtiles_cli_uses_cosmotiler_when_available(
         def __init__(self, config, temp_dir, output_dir, dry_run):  # type: ignore[no-untyped-def]
             self._pmtiles = output_dir / "raster_0-2.pmtiles"
 
-        def has_cosmotiler(self) -> bool:
+        def has_cosmotiler(self, *, webp) -> bool:
             return True
 
         def build_pmtiles_cosmotiler(self, source_path, **kwargs):  # type: ignore[no-untyped-def]
             kwargs["destination"].write_bytes(b"ok")
             called["cosmotiler"] = {"source": source_path, **kwargs}
             return kwargs["destination"]
+
+        def check_tools(self, **kwargs):
+            pass
 
         def verify(self, pmtiles_path):  # type: ignore[no-untyped-def]
             called["verify"] = str(pmtiles_path)
@@ -154,7 +160,7 @@ def test_pmtiles_cli_errors_when_cosmotiler_requested_but_missing(
         def __init__(self, config, temp_dir, output_dir, dry_run):  # type: ignore[no-untyped-def]
             pass
 
-        def has_cosmotiler(self) -> bool:
+        def has_cosmotiler(self, *, webp) -> bool:
             return False
 
     patch_cli("PmtilesTilingManager", StubNoCosmoManager)
@@ -204,7 +210,7 @@ def test_backend_preview_and_execution_agree(tmp_path, monkeypatch):
 def test_direct_panels(tmp_path, monkeypatch):
     from planetarble.tiling import PmtilesTilingManager
 
-    monkeypatch.setattr(PmtilesTilingManager, "has_cosmotiler", lambda self: True)
+    monkeypatch.setattr(PmtilesTilingManager, "has_cosmotiler", lambda self, **kw: True)
     seen = []
 
     def build(self, source, **kwargs):

@@ -76,7 +76,7 @@ def test_pmtiles_validity(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> No
     path.write_bytes(b"PMTiles")
 
     monkeypatch.setattr(checks.shutil, "which", lambda name: None)
-    assert checks._is_valid_pmtiles(path) is True  # no CLI: trust a non-empty file
+    assert checks._is_valid_pmtiles(path) is False  # a missing verifier cannot validate an archive
 
     monkeypatch.setattr(checks.shutil, "which", lambda name: "/bin/pmtiles")
     calls: list[list[str]] = []

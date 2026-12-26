@@ -76,3 +76,13 @@ def test_embedded_credits(tmp_path):
     manager.verify(path)
     meta = json.loads(subprocess.check_output(["pmtiles", "show", str(path), "--metadata"]))
     assert meta["attribution"] == "NASA" and meta["name"] == "Regional"
+
+
+@needs_pmtiles
+def test_structurally_valid_but_corrupt_tile_is_rejected(tmp_path):
+    source = _mbtiles(tmp_path / "bad.mbtiles", TOKYO_LAND_BOUNDS)
+    manager = pkg.PackagingManager()
+    archive = manager.convert_to_pmtiles(source)
+    manager.verify(archive)
+    with pytest.raises(pkg.PackagingError, match="1819/806"):
+        manager.check_samples(archive, source)

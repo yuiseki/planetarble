@@ -164,6 +164,7 @@ def _handle_package(args: argparse.Namespace) -> int:
         )
         packaging.set_metadata(pmtiles_path, metadata.name, attribution)
         packaging.verify(pmtiles_path)
+        packaging.check_samples(pmtiles_path, mbtiles_path)
         tilejson_path = packaging.generate_tilejson(pmtiles_path, metadata)
 
         manifest_path = (cfg.output_dir / "MANIFEST.json").resolve()

@@ -500,7 +500,7 @@ def test_package_converts_and_writes_distribution(patch_cli, tmp_path, use_cfg, 
     assert cli.main(["package"]) == 0
 
     assert cls.call_args == call(dry_run=False)
-    assert _names(pkg) == ["convert_to_pmtiles", "set_header_center", "set_metadata", "verify", "generate_tilejson",
+    assert _names(pkg) == ["convert_to_pmtiles", "set_header_center", "set_metadata", "verify", "check_samples", "generate_tilejson",
                            "create_distribution_package"]
     assert pkg.convert_to_pmtiles.call_args == call(mbtiles, destination=tiling / "planet_2024_10z.pmtiles")
 

@@ -14,6 +14,7 @@ from planetarble.core.models import ProcessingConfig
 from planetarble.logging import get_logger
 
 from .manager import TileCommandError, TileRunner
+from .parallel import _mercator_to_wgs84
 
 LOGGER = get_logger(__name__)
 
@@ -146,9 +147,31 @@ class PmtilesTilingManager:
     # ---------------------------------------------------------------------
     # Optional direct PMTiles generation via cosmotiler CLI
     # ---------------------------------------------------------------------
-    def has_cosmotiler(self) -> bool:
-        """Return True when the optional ``cosmotiler`` binary is available on PATH."""
-        return shutil.which("cosmotiler") is not None
+    def has_cosmotiler(self, *, webp: bool = False) -> bool:
+        """Probe imagery usage until a structured capabilities query is available."""
+        binary = shutil.which("cosmotiler")
+        if not binary:
+            return False
+        if not webp:
+            return True
+        try:
+            result = subprocess.run([binary, "imagery"], capture_output=True, text=True, timeout=5)
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+        return "--webp-method" in result.stdout + result.stderr
+
+    def check_tools(self, *, direct: bool, auto_bounds: bool) -> None:
+        required = ["pmtiles"]
+        if not direct:
+            required.extend(["gdal", "mb-util"])
+            if auto_bounds:
+                required.append("gdalinfo")
+        missing = [tool for tool in required if not shutil.which(tool)]
+        if missing:
+            message = "Missing required tools: " + ", ".join(missing)
+            if not self._dry_run:
+                raise TileCommandError(message)
+            LOGGER.warning(message)
 
     def build_pmtiles_cosmotiler(
         self,
@@ -291,7 +314,9 @@ class PmtilesTilingManager:
         if not self._dry_run and pmtiles_path.is_file() and mbtiles_path.is_file():
             from planetarble.packaging import PackagingManager
 
-            PackagingManager().restore_center(mbtiles_path.resolve(), pmtiles_path)
+            packaging = PackagingManager()
+            packaging.restore_center(mbtiles_path.resolve(), pmtiles_path)
+            packaging.check_samples(pmtiles_path, mbtiles_path)
         return pmtiles_path
 
     def verify(self, pmtiles_path: Path) -> None:
@@ -367,17 +392,21 @@ class PmtilesTilingManager:
                         LOGGER.warning("wide extent may cross the antimeridian")
                     return (west, south, east, north)
         corners = info.get("cornerCoordinates") or {}
+        epsg = (info.get("stac") or {}).get("proj:epsg")
         coords = []
         for key in ("upperLeft", "upperRight", "lowerRight", "lowerLeft"):
             value = corners.get(key)
             if isinstance(value, dict) and {"lon", "lat"} <= set(value.keys()):
                 coords.append((float(value["lon"]), float(value["lat"])))
+            elif isinstance(value, list) and len(value) >= 2 and epsg in (4326, 3857):
+                x, y = float(value[0]), float(value[1])
+                coords.append(_mercator_to_wgs84(x, y) if epsg == 3857 else (x, y))
         if not coords:
             LOGGER.warning("corner coordinates missing; defaulting to global bounds")
             return (-180.0, -85.0511, 180.0, 85.0511)
         lons = [lon for lon, _ in coords]
         lats = [lat for _, lat in coords]
-        return (min(lons), min(lats), max(lons), max(lats))
+        return (min(lons), max(-85.05112878, min(lats)), max(lons), min(85.05112878, max(lats)))
 
 
 def _metadata_format(tile_format: str) -> str:

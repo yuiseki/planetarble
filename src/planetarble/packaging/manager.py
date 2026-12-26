@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import shutil
 import sqlite3
@@ -136,6 +137,36 @@ class PackagingManager(PackagingProtocol):
             lon, lat, zoom = map(float, meta["center"].split(","))
             center = center_at((lon, lat), bounds, min(hi, max(lo, int(zoom))))
         self.set_header_center(path, center)
+
+    def check_samples(self, archive: Path, source: Path) -> None:
+        """Decode one addressed raster tile from each end of the pyramid."""
+        if self._dry_run:
+            return
+        with closing(sqlite3.connect(source.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+            samples = set()
+            for order in ("ASC", "DESC"):
+                row = db.execute(
+                    "SELECT zoom_level,tile_column,tile_row FROM tiles "
+                    f"ORDER BY zoom_level {order} LIMIT 1"
+                ).fetchone()
+                if not row:
+                    raise PackagingError("No source tiles to check")
+                z, x, tms_y = row
+                samples.add((z, x, (1 << z) - 1 - tms_y))
+        for z, x, y in sorted(samples):
+            self.decode_tile(archive, z, x, y)
+
+    def decode_tile(self, archive: Path, z: int, x: int, y: int) -> None:
+        from PIL import Image
+
+        try:
+            data = subprocess.check_output(
+                [self._pmtiles_cli or "pmtiles", "tile", str(archive), str(z), str(x), str(y)]
+            )
+            with Image.open(io.BytesIO(data)) as tile:
+                tile.load()
+        except (OSError, subprocess.CalledProcessError) as exc:
+            raise PackagingError(f"Cannot decode tile {z}/{x}/{y} in {archive}") from exc
 
     def verify(self, archive: Path) -> None:
         if not self._dry_run:

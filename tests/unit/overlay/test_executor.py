@@ -320,6 +320,7 @@ def test_package_writes_name_and_attribution_then_converts(tmp_path: Path, monke
     monkeypatch.setattr("subprocess.run", lambda cmd, check: (runs.append(cmd), _run_package(cmd, check)))
     planet = _mbtiles(tmp_path / "planet.mbtiles")
 
+    monkeypatch.setattr(executor_module.PackagingManager, "check_samples", lambda *args: None)
     out = _executor(tmp_path).package(planet, "planet_x", attribution="A; B")
 
     assert _metadata(planet) == {"name": "planet_x", "format": "webp", "attribution": "A; B"}
@@ -330,6 +331,7 @@ def test_package_writes_name_and_attribution_then_converts(tmp_path: Path, monke
 def test_package_without_attribution_leaves_it_unset(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setattr("subprocess.run", _run_package)
     planet = _mbtiles(tmp_path / "planet.mbtiles")
+    monkeypatch.setattr(executor_module.PackagingManager, "check_samples", lambda *args: None)
     _executor(tmp_path).package(planet, "planet_x")
     assert "attribution" not in _metadata(planet)
 
@@ -341,6 +343,7 @@ def test_package_replaces_an_existing_output(tmp_path: Path, monkeypatch) -> Non
     existed_during_convert: List[bool] = []
     monkeypatch.setattr("subprocess.run", lambda cmd, check: (existed_during_convert.append(out.exists()), _run_package(cmd, check)))
 
+    monkeypatch.setattr(executor_module.PackagingManager, "check_samples", lambda *args: None)
     _executor(tmp_path).package(_mbtiles(tmp_path / "planet.mbtiles"), "planet_x")
 
     assert existed_during_convert == [True, True]

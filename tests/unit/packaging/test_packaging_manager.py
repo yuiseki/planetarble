@@ -136,3 +136,24 @@ def test_staged_failure_preserves_archive(tmp_path):
     with pkg.stage_release(out) as staged:
         staged.write_bytes(b"new")
     assert out.read_bytes() == b"new"
+
+
+def test_rollback_after_partial_publish(tmp_path, monkeypatch):
+    archive = tmp_path / "earth.pmtiles"
+    sidecar = tmp_path / "earth.tilejson.json"
+    archive.write_bytes(b"old")
+    sidecar.write_bytes(b"old-meta")
+    replace = Path.replace
+
+    def fail_archive(self, target):
+        if target == archive:
+            raise OSError("publish failure")
+        return replace(self, target)
+
+    monkeypatch.setattr(Path, "replace", fail_archive)
+    with pytest.raises(OSError):
+        with pkg.stage_release(archive) as staged:
+            staged.write_bytes(b"new")
+            staged.with_suffix(".tilejson.json").write_bytes(b"new-meta")
+    assert archive.read_bytes() == b"old"
+    assert sidecar.read_bytes() == b"old-meta"

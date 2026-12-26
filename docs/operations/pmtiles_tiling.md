@@ -135,3 +135,16 @@ tile bytes for its footprint and coarser ancestors in its key. A change outside
 the footprint leaves the stack reusable. The output merges start again from
 the base so removed imagery disappears. Final merging and packaging still
 run. Keep one writer per work directory.
+
+## Publication checks
+
+The standalone CLI checks for required tools before rendering. For WebP,
+Planetarble probes the usage text from `cosmotiler imagery` for
+`--webp-method`. A preview reports missing tools and creates no output
+directories. The MBTiles conversion routes and the panel pilot decode sample
+tiles at both ends of the zoom range in addition to structural verification.
+The single-raster direct route checks structure and reads the header.
+
+Release staging needs space for the new archive alongside the existing one.
+Use a filesystem supporting hard links for replacement. Each file is
+replaced atomically, with rollback on a caught error during publication.

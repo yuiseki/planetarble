@@ -342,6 +342,8 @@ class DefaultPlanetExecutor:
         out.parent.mkdir(parents=True, exist_ok=True)
         with stage_release(out) as staged:
             subprocess.run(["pmtiles", "convert", str(mbtiles), str(staged)], check=True)
-            PackagingManager().restore_center(mbtiles.resolve(), staged)
+            packaging = PackagingManager()
+            packaging.restore_center(mbtiles.resolve(), staged)
             subprocess.run(["pmtiles", "verify", str(staged)], check=True)
+            packaging.check_samples(staged, mbtiles)
         return out

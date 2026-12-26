@@ -45,7 +45,7 @@ def _choose_backend(args: argparse.Namespace, available: bool) -> str:
     if args.tiler == "gdal":
         reason = "GDAL requested"
     elif not available:
-        reason = "cosmotiler unavailable"
+        reason = "cosmotiler unavailable or missing required WebP method support"
     elif kernel.lower() not in {"near", "nearest", "bilinear"}:
         reason = f"unsupported --resampling {kernel}, use nearest or bilinear"
     elif args.name or args.cluster or args.no_deduplication or args.bounds_mode == "global":
@@ -114,9 +114,10 @@ def _handle_tiling_pmtiles(args: argparse.Namespace) -> int:
     basename = args.output_name or f"{source_path.stem}_{min_zoom}-{max_zoom}"
     pmtiles_destination = output_dir / f"{basename}.pmtiles"
     use_cosmotiler = _choose_backend(
-        args, args.tiler != "gdal" and manager.has_cosmotiler()
+        args, args.tiler != "gdal" and manager.has_cosmotiler(webp=tile_format == "WEBP")
     ) == "cosmotiler"
 
+    manager.check_tools(direct=use_cosmotiler, auto_bounds=args.bounds_mode == "auto")
     with stage_release(pmtiles_destination, args.dry_run) as staged:
         if use_cosmotiler:
             pmtiles_path = manager.build_pmtiles_cosmotiler(
@@ -149,7 +150,10 @@ def _handle_tiling_pmtiles(args: argparse.Namespace) -> int:
                     bounds=tuple(header["bounds"]), center=tuple(header["center"]),
                     minzoom=min_zoom, maxzoom=max_zoom, format=tile_format.lower(), attribution=attribution,
                 )
-                PackagingManager().generate_tilejson(staged, meta)
+                packaging = PackagingManager()
+                for z in sorted({min_zoom, max_zoom}):
+                    packaging.decode_tile(staged, z, 0, 0)
+                packaging.generate_tilejson(staged, meta)
                 staged.with_suffix(".LICENSE_AND_CREDITS.txt").write_text(attribution + "\n", encoding="utf-8")
             return 0
 

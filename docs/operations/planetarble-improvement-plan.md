@@ -244,3 +244,35 @@ changed footprint and later stacks that depend on it, including the previous
 footprint when a boundary moves. Repackage once. Test two overlapping areas
 and a third disjoint one. The third source should be reused, removed imagery
 must disappear, and tile contents and credits must match a clean rebuild.
+
+## Implementation notes · 2026-12-27
+
+The [operator guide](pmtiles_tiling.md) covers backend selection, the
+NASA-only pilot and cache invalidation. Production-scale promotion remains
+open. Keep the pilot opt-in.
+
+- Steps 1–2. The viewer uses the archive view unless the URL overrides it.
+  Conversion paths restore the MBTiles center, verify archives, and sample
+  raster tiles at the zoom endpoints. Outputs are staged on the destination
+  filesystem. Ordinary replacement failures restore previous files. A power
+  failure during multiple renames can still interrupt a bundle update.
+- Step 3. The global profile selects NASA imagery only. Auxiliary files remain
+  available for legacy configurations. Custom ocean blending and a full
+  per-pixel provenance pipeline are outside this release.
+- Step 4. Cosmotiler already records chunk errors in the reviewed newer
+  checkout (26e8303). Planetarble checks imagery usage for WebP support
+  pending [structured capabilities](https://github.com/yuiseki/cosmotiler/issues/13).
+- Step 5. On a synthetic 2048 × 2048 RGB raster, six interleaved runs with
+  four workers, 32 px PNG tiles and z0–6 gave identical coordinate and tile
+  byte digests for 5,461 tiles. Median MBTiles build times were 0.9810 s
+  (column first) and 0.8917 s (row first). The ranges overlap. This small
+  test excludes conversion, merging and publication.
+- Step 6. Eight synthetic EPSG:4326 panels with distinct gray levels passed
+  generation and verification at z0–1. A uniform-color case triggered a
+  [verification failure](https://github.com/yuiseki/cosmotiler/issues/14).
+  A synthetic EPSG:3857 input also passed automatic selection and 512 px
+  WebP generation. Real panel seams, memory and comparative costs still
+  require the operator-run checks above.
+- Step 7. A three-source test moved a tile, compared the resulting stacks
+  against a clean rebuild, and checked reuse of a disjoint stack. Source
+  acquisition, final merging and distribution are still performed.

@@ -33,7 +33,7 @@ dev = [
   "ruff==0.17.8",
   "mypy==2.5.0",
   "types-requests==2.33.0.20261030",
-  "types-PyYAML==6.0.12.20261223",
+  "types-PyYAML==6.0.12.20261226",
 ]
 
 [tool.pytest.ini_options]

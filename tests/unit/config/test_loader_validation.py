@@ -81,3 +81,57 @@ def test_shipped_configs_set_no_inert_keys(path: Path, caplog: pytest.LogCapture
     with caplog.at_level("WARNING", logger="planetarble.config.loader"):
         load_config(path)
     assert [r.getMessage() for r in caplog.records] == []
+
+
+@pytest.mark.parametrize(
+    "section",
+    [
+        "copernicus",
+        "sentinel2",
+        "gsi_orthophotos",
+        "hls.plan_regions",
+        "sentinel2.plan_regions",
+    ],
+)
+@pytest.mark.parametrize(
+    "bounds",
+    [
+        "2,0,1,1",
+        "0,2,1,1",
+        "0,-91,1,1",
+        "-181,0,1,1",
+        "0,0,1,91",
+        "0,0,181,1",
+        "0,0,.nan,1",
+        "0,false,1,1",
+        "0,0,0,1",
+        "0,0,1,0",
+    ],
+)
+def test_invalid_extent(tmp_path, section, bounds):
+    key = section.split(".")[0]
+    entry = f"bbox: [{bounds}]"
+    if "." in section:
+        entry = f"plan_regions:\n    - name: region\n      {entry}"
+    with pytest.raises(ValueError, match="bbox"):
+        _load(tmp_path, f"{key}:\n  {entry}")
+
+
+@pytest.mark.parametrize(
+    ("section", "value", "field"),
+    [
+        ("processing", "min_zoom: -1", "zoom"),
+        ("processing", "min_zoom: 2, max_zoom: 1", "zoom"),
+        ("copernicus", "max_zoom: 7", "zoom"),
+        ("copernicus", "min_zoom: false", "zoom"),
+        ("hls", "target_zoom: -1", "zoom"),
+        ("gsi_orthophotos", "zoom: -1", "zoom"),
+        ("gsi_orthophotos", "zoom: 1.5", "zoom"),
+        ("copernicus", "layers: [{}]", "name"),
+        ("hls", "seasonal_windows: [{}]", "name"),
+        ("processing", "max_zoom: 31", "zoom"),
+    ],
+)
+def test_invalid_section(tmp_path, section, value, field):
+    with pytest.raises(ValueError, match=field):
+        _load(tmp_path, f"{section}: {{{value}}}")

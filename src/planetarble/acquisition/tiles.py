@@ -22,6 +22,8 @@ from typing import Any, Callable, Iterable, Optional, Tuple
 
 from planetarble.logging import get_logger
 
+from .transfer import complete
+
 LOGGER = get_logger(__name__)
 
 Triplet = Tuple[int, int, int]
@@ -68,6 +70,8 @@ def download_xyz_tiles(
     decide what to skip. ``sink`` may be called concurrently from worker threads,
     so it must be thread-safe. Either ``out_dir`` or ``sink`` is required.
     """
+    if workers < 1 or retries < 1:
+        raise ValueError("workers and retries must be positive")
     if sink is None and out_dir is None:
         raise ValueError("download_xyz_tiles requires out_dir or sink")
     if out_dir is not None:
@@ -119,6 +123,8 @@ def download_xyz_tiles(
                 resp = getter(url, timeout)
                 code = resp.status_code
                 if code == 200:
+                    if not complete(len(resp.content), getattr(resp, "headers", {})):
+                        raise ValueError("Empty or incomplete tile")
                     sink(z, x, y, resp.content)
                     with lock:
                         stats.ok += 1
@@ -128,6 +134,12 @@ def download_xyz_tiles(
                     with lock:
                         stats.http_404 += 1
                     return
+                if code in (500, 502):
+                    with lock:
+                        stats.error += 1
+                    if attempt + 1 < retries:
+                        sleep((2 ** attempt) + random.random())
+                    continue
                 if code in (403, 429, 503):
                     with lock:
                         stats.blocked += 1

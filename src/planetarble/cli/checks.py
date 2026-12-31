@@ -88,7 +88,9 @@ def _is_valid_hls_scene_manifest(path: Path) -> bool:
         return False
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        return False
+    if not isinstance(data, dict):
         return False
     scenes = data.get("scenes")
     summary = data.get("summary")
@@ -104,7 +106,9 @@ def _is_valid_sentinel2_scene_manifest(path: Path, *, required_assets: Optional[
         return False
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        return False
+    if not isinstance(data, dict):
         return False
     scenes = data.get("scenes")
     summary = data.get("summary")
@@ -145,6 +149,8 @@ def _is_valid_mbtiles(path: Path) -> bool:
         cur.execute("SELECT COUNT(*) FROM tiles")
         count = cur.fetchone()[0]
         return count > 0
+    except sqlite3.Error:
+        return False
     finally:
         conn.close()
 
@@ -195,6 +201,8 @@ def _read_mbtiles_metadata(path: Path) -> dict[str, Any]:
                 except ValueError:
                     pass
         return metadata
+    except (sqlite3.Error, ValueError, TypeError, OverflowError):
+        return {}
     finally:
         conn.close()
 
@@ -217,7 +225,9 @@ def _is_valid_tilejson(path: Path) -> bool:
         return False
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        return False
+    if not isinstance(data, dict):
         return False
     required = ("tilejson", "tiles", "minzoom", "maxzoom", "bounds")
     return all(key in data for key in required)

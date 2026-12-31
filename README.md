@@ -94,6 +94,8 @@ uv run mypy         # gradual type checking of src/
 uv run pytest
 ```
 
+See [offline regression and mutation tests](docs/operations/offline-tests.md) for the Hypothesis and mutmut workflows.
+
 The module layout is described in `docs/architecture.md` and design decisions in `docs/adr/`.
 
 Golden files pin behaviour that refactoring must not change: `tests/unit/cli/golden/parser.json` (every CLI option, default and help text), `tests/unit/processing/golden/` (the GDAL command lines `ProcessingManager` builds) and `tests/unit/tiling/golden/` (the `planetarble tile` command lines). When a change to one of them is intended, regenerate them with `PLANETARBLE_UPDATE_GOLDEN=1 uv run pytest` and review the diff.

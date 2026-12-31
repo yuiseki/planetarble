@@ -14,6 +14,7 @@ from typing import Dict, Iterable, Optional
 from planetarble.logging import get_logger, log_progress, log_skip
 
 from .catalog import AssetCatalog, AssetRecord
+from .transfer import complete
 
 LOGGER = get_logger(__name__)
 
@@ -41,6 +42,12 @@ def calculate_sha256(path: Path, *, chunk_size: int = 1024 * 1024) -> str:
         for chunk in iter(lambda: handle.read(chunk_size), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def _reject_partial(pending: Path, control: Path) -> None:
+    for path in (pending, control):
+        if path.exists():
+            path.replace(path.with_name(path.name + ".rejected"))
 
 
 class DownloadManager:
@@ -76,7 +83,8 @@ class DownloadManager:
         target = asset.target_path(self._data_directory)
         target.parent.mkdir(parents=True, exist_ok=True)
 
-        if target.exists() and not force:
+        legacy_control = target.with_name(target.name + ".aria2")
+        if not force and target.exists() and target.stat().st_size and not legacy_control.exists():
             sha256 = calculate_sha256(target)
             size_bytes = target.stat().st_size
             log_skip(
@@ -94,8 +102,8 @@ class DownloadManager:
                 sha256=sha256,
                 size_bytes=size_bytes,
             )
-            self._results[asset_id] = result
             self._validate_expected_checksum(asset, result)
+            self._results[asset_id] = result
             return result
 
         last_error: Optional[Exception] = None
@@ -110,7 +118,20 @@ class DownloadManager:
                         self._retries,
                         "aria2c" if self._use_aria2 else "urllib",
                     )
-                    sha256, size_bytes = self._fetch(url, target)
+                    pending = target.with_name(target.name + ".pending")
+                    control = pending.with_name(pending.name + ".aria2")
+                    resuming = self._use_aria2 and control.exists()
+                    try:
+                        sha256, size_bytes = self._fetch(url, pending)
+                    except DownloadError:
+                        # Retry a failed resume without reusing the same partial state.
+                        if resuming:
+                            _reject_partial(pending, control)
+                        raise
+                    if not size_bytes or (asset.expected_sha256 and asset.expected_sha256 != sha256):
+                        _reject_partial(pending, control)
+                        if not size_bytes:
+                            raise DownloadError("Empty download")
                     result = DownloadResult(
                         asset=asset,
                         path=target,
@@ -119,6 +140,8 @@ class DownloadManager:
                         size_bytes=size_bytes,
                     )
                     self._validate_expected_checksum(asset, result)
+                    pending.replace(target)
+                    legacy_control.unlink(missing_ok=True)
                     self._results[asset_id] = result
                     return result
                 except Exception as exc:  # pragma: no cover - network failure path
@@ -175,6 +198,8 @@ class DownloadManager:
                     handle.write(chunk)
                     sha256.update(chunk)
                     size_bytes += len(chunk)
+            if not complete(size_bytes, getattr(response, "headers", {})):
+                raise DownloadError("Empty or incomplete download")
         temp_path.replace(destination)
         computed = sha256.hexdigest()
         return computed, size_bytes

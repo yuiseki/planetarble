@@ -17,6 +17,8 @@ import requests
 from planetarble.core.models import CopernicusConfig, CopernicusLayerConfig
 from planetarble.logging import get_logger
 
+from .transfer import complete
+
 LOGGER = get_logger(__name__)
 
 TOKEN_ENDPOINT = "https://identity.dataspace.copernicus.eu/auth/realms/CDSE/protocol/openid-connect/token"
@@ -148,8 +150,12 @@ def request_access_token(credentials: CopernicusCredentials, *, timeout: int = 3
         raise CopernicusAuthError(
             f"Copernicus token request failed: {response.status_code} {response.text.strip()}"
         )
-    token = response.json().get("access_token")
-    if not token:
+    try:
+        document = response.json()
+    except ValueError as exc:
+        raise CopernicusAuthError("Invalid Copernicus token JSON") from exc
+    token = document.get("access_token") if isinstance(document, dict) else None
+    if not isinstance(token, str) or not token.strip():
         raise CopernicusAuthError("Copernicus token response missing access_token")
     return token
 
@@ -496,6 +502,10 @@ def _fetch_tile(
             continue
 
         if response.status_code == 200:
+            if not complete(len(response.content), response.headers):
+                if attempts < max_attempts:
+                    time.sleep(config.request_interval_seconds * (backoff ** attempts))
+                continue
             destination.parent.mkdir(parents=True, exist_ok=True)
             destination.write_bytes(response.content)
             return True, 200
@@ -508,7 +518,7 @@ def _fetch_tile(
                     wait_seconds = float(retry_after) / 1000.0
                 except ValueError:
                     wait_seconds = None
-            if wait_seconds is None or wait_seconds <= 0:
+            if wait_seconds is None or not math.isfinite(wait_seconds) or wait_seconds <= 0:
                 wait_seconds = config.request_interval_seconds * (backoff ** attempts)
             LOGGER.warning(
                 "copernicus rate limited; waiting before retry",
@@ -556,10 +566,9 @@ def _tile_range(bbox: Tuple[float, float, float, float], zoom: int) -> Tuple[int
     if max_lat < min_lat:
         min_lat, max_lat = max_lat, min_lat
 
-    epsilon = 1e-9
     x_min = int(math.floor(_lon_to_tile(min_lon, zoom)))
-    x_max = int(math.floor(_lon_to_tile(max_lon - epsilon, zoom)))
-    y_min = int(math.floor(_lat_to_tile(max_lat - epsilon, zoom)))
+    x_max = max(x_min, math.ceil(_lon_to_tile(max_lon, zoom)) - 1)
+    y_min = int(math.floor(_lat_to_tile(max_lat, zoom)))
     y_max = int(math.floor(_lat_to_tile(min_lat, zoom)))
 
     n = 2**zoom

@@ -197,3 +197,11 @@ def test_gsi_tile_template(config: GSIOrthophotoConfig, expected: str) -> None:
 def test_gsi_tile_template_rejects_unknown_product() -> None:
     with pytest.raises(SystemExit, match="Unsupported gsi_orthophotos.product"):
         checks._resolve_gsi_tile_template(GSIOrthophotoConfig(tile_template="", product="aerial"))
+
+
+@pytest.mark.parametrize("key",["minzoom","maxzoom"])
+def test_partial_zoom_metadata(tmp_path,key):
+    path=_mbtiles(tmp_path/"partial.mbtiles",tiles=[(2,1,1),(5,1,1)],metadata={key:"4"})
+    meta=checks._read_mbtiles_metadata(path)
+    assert meta["minzoom"] == (4 if key=="minzoom" else 2)
+    assert meta["maxzoom"] == (4 if key=="maxzoom" else 5)

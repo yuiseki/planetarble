@@ -41,6 +41,8 @@ def gsd_to_zoom(gsd_m: float) -> int:
 
 
 def parse_oam_results(payload: Mapping[str, Any]) -> List[OAMItem]:
+    if not isinstance(payload, Mapping) or not isinstance(payload.get("results", []), list):
+        raise ValueError("Expected OAM results array")
     items: List[OAMItem] = []
     for raw in payload.get("results", []) or []:
         if not isinstance(raw, Mapping):
@@ -50,12 +52,19 @@ def parse_oam_results(payload: Mapping[str, Any]) -> List[OAMItem]:
         gsd = raw.get("gsd")
         if not url or not isinstance(bbox, (list, tuple)) or len(bbox) != 4 or gsd is None:
             continue
+        try:
+            resolution = float(gsd)
+            coords = tuple(float(v) for v in bbox)
+        except (TypeError, ValueError):
+            continue
+        if not math.isfinite(resolution) or resolution <= 0 or not all(map(math.isfinite, coords)):
+            continue
         props = raw.get("properties") or {}
         items.append(
             OAMItem(
                 cog_url=str(url),
-                gsd=float(gsd),
-                bbox=tuple(float(v) for v in bbox),  # type: ignore[arg-type]
+                gsd=resolution,
+                bbox=coords,  # type: ignore[arg-type]
                 acquisition_start=raw.get("acquisition_start"),
                 license=props.get("license") if isinstance(props, Mapping) else None,
             )

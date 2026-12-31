@@ -36,7 +36,7 @@ class _StubResponse:
         self.headers = {}
         if retry_after is not None:
             self.headers["Retry-After"] = retry_after
-        self.content = b""
+        self.content = b"image"
 
 
 class _StubSession:

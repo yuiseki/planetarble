@@ -126,7 +126,10 @@ class _RangeRequestHandler(http.server.SimpleHTTPRequestHandler):
                 start, end = self._parse_range(range_header, size)
                 if start is None:
                     f.close()
-                    self.send_error(416, "Requested Range Not Satisfiable")
+                    self.send_response(416)
+                    self.send_header("Content-Range", f"bytes */{size}")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
                     return None
                 self.send_response(206)
                 self.send_header("Content-Type", self.guess_type(path))
@@ -159,11 +162,11 @@ class _RangeRequestHandler(http.server.SimpleHTTPRequestHandler):
         treated as unsatisfiable (416) rather than raising or producing a
         negative Content-Length. Only the first of several ranges is served.
         """
-        if not header.startswith("bytes="):
+        if size <= 0 or not header.lower().startswith("bytes="):
             return None, 0
         range_spec = header.split("=", 1)[1].split(",", 1)[0].strip()
         start_str, sep, end_str = range_spec.partition("-")
-        if not sep:
+        if not sep or not re.fullmatch(r"[0-9]*-[0-9]*", range_spec):
             return None, 0
         try:
             if start_str == "":
@@ -178,12 +181,6 @@ class _RangeRequestHandler(http.server.SimpleHTTPRequestHandler):
         if start < 0 or start >= size or end < start:
             return None, 0
         return start, min(end, size - 1)
-        start = int(start_str)
-        end = int(end_str) if end_str else size - 1
-        if start >= size:
-            return None, 0
-        end = min(end, size - 1)
-        return start, end
 
 
 def register_serve(subcommands: argparse._SubParsersAction) -> None:

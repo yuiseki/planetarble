@@ -8,7 +8,7 @@ import types
 import typing
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, Optional, Tuple, TypeVar, cast
+from typing import Any, Dict, Optional, Tuple, TypeVar
 
 from planetarble.core.models import (
     BBox,
@@ -85,7 +85,10 @@ def _make(cls: type[T], section: str, data: Dict[str, Any]) -> T:
         raise ValueError(
             f"{section}: unknown key(s): {', '.join(unknown)} (valid keys: {', '.join(sorted(valid))})"
         )
-    return cls(**data)
+    try:
+        return cls(**data)
+    except TypeError as exc:
+        raise ValueError(f"{section}: {exc}") from exc
 
 
 def _scalar_type(hint: Any) -> Optional[type]:
@@ -146,6 +149,59 @@ class PipelineConfig:
             self.output_dir = base_dir / self.output_dir
 
 
+def _bounds(value: Any, section: str) -> BBox:
+    if not isinstance(value, (tuple, list)) or len(value) != 4 or any(
+        type(v) not in (int, float) for v in value
+    ):
+        raise ValueError(f"{section}.bbox must be a list of four numbers")
+    west, south, east, north = value
+    if not (-180 <= west < east <= 180 and -90 <= south < north <= 90):
+        raise ValueError(f"{section}.bbox requires -180 <= west < east <= 180 and -90 <= south < north <= 90")
+    return float(west), float(south), float(east), float(north)
+
+
+def _parse_plan_regions(data: Dict[str, Any], section: str) -> None:
+    regions = data.pop("plan_regions", [])
+    label = f"{section}.plan_regions"
+    if not isinstance(regions, list):
+        raise ValueError(f"{label} must be a list")
+    parsed = []
+    for region in regions:
+        if not isinstance(region, dict):
+            raise ValueError(f"{label} entries must be mappings")
+        name = region.get("name")
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError(f"{label} requires a nonempty name")
+        land_only = region.get("land_only", False)
+        if not isinstance(land_only, bool):
+            raise ValueError(f"{label}.land_only must be bool")
+        source = region.get("natural_earth")
+        ne = None
+        if source is not None:
+            if not isinstance(source, dict):
+                raise ValueError(f"{label}.natural_earth must be a mapping")
+            ne = NaturalEarthRegion(
+                dataset=str(source.get("dataset", "")),
+                where=str(source.get("where", "")),
+                path=source.get("path"),
+            )
+        bbox = region.get("bbox")
+        parsed.append(
+            HLSPlanRegion(
+                name=name,
+                bbox=_bounds(bbox, label) if bbox is not None else None,
+                natural_earth=ne,
+                miniplanet=_normalize_miniplanet(region.get("miniplanet")),
+                land_only=land_only,
+                center=_parse_region_center(region.get("center"))
+                if section == "hls"
+                else None,
+            )
+        )
+    if parsed:
+        data["plan_regions"] = tuple(parsed)
+
+
 class ConfigLoader:
     """Load pipeline configuration files in YAML or JSON format."""
 
@@ -174,13 +230,29 @@ class ConfigLoader:
                     "PyYAML is required to load YAML configuration files."
                 )
             with path.open("r", encoding="utf-8") as handle:
-                return yaml.safe_load(handle) or {}
+                loaded = yaml.safe_load(handle)
+                return {} if loaded is None else loaded
         if suffix == ".json":
             with path.open("r", encoding="utf-8") as handle:
-                return json.load(handle) or {}
+                return json.load(handle)
         raise ValueError(f"Unsupported configuration format: {suffix}")
 
     def _build_config(self, payload: Dict[str, Any]) -> PipelineConfig:
+        if not isinstance(payload, dict):
+            raise ValueError("configuration must be a mapping")
+        for section in _SECTIONS:
+            if section in payload and not isinstance(payload[section], dict):
+                raise ValueError(f"{section} section must be a mapping")
+        for section, zoom_keys in (
+            ("processing", ("min_zoom", "max_zoom")),
+            ("copernicus", ("min_zoom", "max_zoom")),
+            ("hls", ("target_zoom",)),
+            ("gsi_orthophotos", ("zoom",)),
+        ):
+            raw = payload.get(section, {})
+            for zoom_key in zoom_keys:
+                if zoom_key in raw and type(raw[zoom_key]) is not int:
+                    raise ValueError(f"{section}.{zoom_key} must be int, got {raw[zoom_key]!r}")
         for section, keys in _INERT_KEYS.items():
             section_payload = payload.get(section)
             if isinstance(section_payload, dict):
@@ -234,10 +306,8 @@ class ConfigLoader:
                 raise ValueError("copernicus.layers entries must be mappings")
         copernicus_data["layers"] = tuple(layer_configs)
         bbox = copernicus_data.get("bbox")
-        if bbox is not None:
-            if not isinstance(bbox, (list, tuple)) or len(bbox) != 4:
-                raise ValueError("copernicus.bbox must be a list of four numbers")
-            copernicus_data["bbox"] = tuple(float(value) for value in bbox)
+        if "bbox" in copernicus_data:
+            copernicus_data["bbox"] = _bounds(bbox, "copernicus")
         for key in (
             "min_zoom",
             "max_zoom",
@@ -264,10 +334,8 @@ class ConfigLoader:
             raise ValueError("sentinel2 section must be a mapping")
         sentinel2_data = dict(sentinel2_payload)
         bbox = sentinel2_data.get("bbox")
-        if bbox is not None:
-            if not isinstance(bbox, (list, tuple)) or len(bbox) != 4:
-                raise ValueError("sentinel2.bbox must be a list of four numbers")
-            sentinel2_data["bbox"] = tuple(float(value) for value in bbox)
+        if "bbox" in sentinel2_data:
+            sentinel2_data["bbox"] = _bounds(bbox, "sentinel2")
         if "assets" in sentinel2_data and sentinel2_data["assets"] is not None:
             sentinel2_data["assets"] = tuple(sentinel2_data.get("assets") or [])
         for key in ("max_items", "mosaic_max_scenes", "cache_ttl_days", "request_timeout_seconds", "stac_search_timeout_seconds", "max_retries"):
@@ -277,39 +345,7 @@ class ConfigLoader:
             sentinel2_data["max_cloud"] = float(sentinel2_data["max_cloud"])
         if "backoff_factor" in sentinel2_data and sentinel2_data["backoff_factor"] is not None:
             sentinel2_data["backoff_factor"] = float(sentinel2_data["backoff_factor"])
-        regions_payload = sentinel2_data.pop("plan_regions", []) or []
-        region_configs = []
-        for region in regions_payload:
-            if not isinstance(region, dict):
-                raise ValueError("sentinel2.plan_regions entries must be mappings")
-            region_data = dict(region)
-            ne_payload = region_data.pop("natural_earth", None)
-            ne_config = None
-            if ne_payload is not None:
-                if not isinstance(ne_payload, dict):
-                    raise ValueError("sentinel2.plan_regions natural_earth must be a mapping")
-                ne_config = NaturalEarthRegion(
-                    dataset=str(ne_payload.get("dataset", "")),
-                    where=str(ne_payload.get("where", "")),
-                    path=ne_payload.get("path"),
-                )
-            bbox = region_data.get("bbox")
-            bbox_tuple = None
-            if bbox is not None:
-                if not isinstance(bbox, (list, tuple)) or len(bbox) != 4:
-                    raise ValueError("sentinel2.plan_regions bbox must be a list of four numbers")
-                bbox_tuple = cast(BBox, tuple(float(value) for value in bbox))
-            region_configs.append(
-                HLSPlanRegion(
-                    name=str(region_data.get("name", "")),
-                    bbox=bbox_tuple,
-                    natural_earth=ne_config,
-                    miniplanet=_normalize_miniplanet(region_data.get("miniplanet")),
-                    land_only=bool(region_data.get("land_only", False)),
-                )
-            )
-        if region_configs:
-            sentinel2_data["plan_regions"] = tuple(region_configs)
+        _parse_plan_regions(sentinel2_data, "sentinel2")
         sentinel2 = _make(Sentinel2Config, "sentinel2", sentinel2_data)
 
         hls_payload = payload.get("hls") or {}
@@ -338,43 +374,10 @@ class ConfigLoader:
         for entry in seasonal_payload:
             if not isinstance(entry, dict):
                 raise ValueError("hls.seasonal_windows entries must be mappings")
-            seasonal_windows.append(HLSSeasonWindow(**entry))
+            seasonal_windows.append(_make(HLSSeasonWindow, "hls.seasonal_windows", entry))
         if seasonal_windows:
             hls_data["seasonal_windows"] = tuple(seasonal_windows)
-        regions_payload = hls_data.pop("plan_regions", []) or []
-        region_configs = []
-        for region in regions_payload:
-            if not isinstance(region, dict):
-                raise ValueError("hls.plan_regions entries must be mappings")
-            region_data = dict(region)
-            ne_payload = region_data.pop("natural_earth", None)
-            ne_config = None
-            if ne_payload is not None:
-                if not isinstance(ne_payload, dict):
-                    raise ValueError("hls.plan_regions natural_earth must be a mapping")
-                ne_config = NaturalEarthRegion(
-                    dataset=str(ne_payload.get("dataset", "")),
-                    where=str(ne_payload.get("where", "")),
-                    path=ne_payload.get("path"),
-                )
-            bbox = region_data.get("bbox")
-            bbox_tuple = None
-            if bbox is not None:
-                if not isinstance(bbox, (list, tuple)) or len(bbox) != 4:
-                    raise ValueError("hls.plan_regions bbox must be a list of four numbers")
-                bbox_tuple = cast(BBox, tuple(float(value) for value in bbox))
-            region_configs.append(
-                HLSPlanRegion(
-                    name=str(region_data.get("name", "")),
-                    bbox=bbox_tuple,
-                    natural_earth=ne_config,
-                    miniplanet=_normalize_miniplanet(region_data.get("miniplanet")),
-                    land_only=bool(region_data.get("land_only", False)),
-                    center=_parse_region_center(region_data.get("center")),
-                )
-            )
-        if region_configs:
-            hls_data["plan_regions"] = tuple(region_configs)
+        _parse_plan_regions(hls_data, "hls")
         hls = _make(HLSConfig, "hls", hls_data)
 
         ocean_payload = payload.get("ocean") or {}
@@ -390,9 +393,7 @@ class ConfigLoader:
         gsi_data = dict(gsi_payload)
         bbox = gsi_data.get("bbox")
         if bbox is not None:
-            if not isinstance(bbox, (list, tuple)) or len(bbox) != 4:
-                raise ValueError("gsi_orthophotos.bbox must be a list of four numbers")
-            gsi_data["bbox"] = tuple(float(value) for value in bbox)
+            gsi_data["bbox"] = _bounds(bbox, "gsi_orthophotos")
         for key in ("lat", "lon", "width_m", "height_m", "rate_limit_seconds"):
             if key in gsi_data and gsi_data[key] is not None:
                 gsi_data[key] = float(gsi_data[key])
@@ -412,6 +413,14 @@ class ConfigLoader:
             ("gsi_orthophotos", gsi_orthophotos),
         ):
             _check_scalar_types(section, obj)
+        for label, lo, hi in (
+            ("processing", processing.min_zoom, processing.max_zoom),
+            ("copernicus", copernicus.min_zoom, copernicus.max_zoom),
+            ("gsi_orthophotos", gsi_orthophotos.zoom, gsi_orthophotos.zoom),
+            ("hls", hls.target_zoom, hls.target_zoom),
+        ):
+            if not 0 <= lo <= hi <= 30:
+                raise ValueError(f"{label}: zoom range must be ordered within 0..30")
         return PipelineConfig(
             data_dir=data_dir,
             temp_dir=temp_dir,

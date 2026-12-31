@@ -45,3 +45,6 @@ venv/
 ENV/
 
 .coverage
+
+mutants/
+.hypothesis/

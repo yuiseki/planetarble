@@ -34,6 +34,8 @@ dev = [
   "mypy==2.5.0",
   "types-requests==2.33.0.20261030",
   "types-PyYAML==6.0.12.20261223",
+  "hypothesis>=6.179.0",
+  "mutmut>=3.10.0",
 ]
 
 [tool.pytest.ini_options]
@@ -84,3 +86,18 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 "planetarble" = ["viewer/*.html", "data/ocean/*.json"]
+
+[tool.mutmut]
+source_paths = ["src/"]
+only_mutate = [
+  "src/planetarble/core/*",
+  "src/planetarble/config/*",
+  "src/planetarble/acquisition/manifest.py",
+  "src/planetarble/acquisition/tiles.py",
+  "src/planetarble/cli/checks.py",
+]
+also_copy = ["configs"]
+pytest_add_cli_args_test_selection = [
+  "tests/unit/config", "tests/unit/cli/test_cli_checks.py",
+  "tests/unit/acquisition/test_tiles_download.py", "tests/unit/test_mutation_edges.py",
+]

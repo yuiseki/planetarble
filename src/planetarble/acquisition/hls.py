@@ -27,7 +27,7 @@ from typing import (
 if TYPE_CHECKING:  # GDAL is optional at runtime; imported lazily where used
     from osgeo import ogr
 
-from pystac import Item
+from pystac import Item, STACError, STACTypeError
 
 try:  # pragma: no cover - optional dependency availability
     from pystac_client import Client
@@ -681,27 +681,32 @@ class HLSSTACClient:
             return None
         try:
             payload = json.loads(path.read_text(encoding="utf-8"))
-        except json.JSONDecodeError:
+        except (json.JSONDecodeError, UnicodeError):
             LOGGER.debug("stac cache decode failed", extra={"path": str(path)})
             return None
+        if not isinstance(payload, dict):
+            return None
         generated_at = payload.get("generated_at")
-        if not generated_at:
+        if not isinstance(generated_at, str):
             return None
         try:
             timestamp = datetime.fromisoformat(generated_at.replace("Z", "+00:00"))
         except ValueError:
             LOGGER.debug("stac cache timestamp invalid", extra={"path": str(path)})
             return None
-        if datetime.now(timezone.utc) - timestamp > self._cache_ttl:
+        if timestamp.tzinfo is None or datetime.now(timezone.utc) - timestamp > self._cache_ttl:
             return None
-        items_data = payload.get("items") or []
+        items_data = payload.get("items")
         if not isinstance(items_data, list):
             return None
         items: List[Item] = []
         for entry in items_data:
             if not isinstance(entry, dict):
-                continue
-            items.append(Item.from_dict(entry, preserve_dict=True))
+                return None
+            try:
+                items.append(Item.from_dict(entry, preserve_dict=True))
+            except (ValueError, TypeError, KeyError, AttributeError, STACError, STACTypeError):
+                return None
         return items
 
     def _store_cache_items(self, key: str, items: Sequence[Item]) -> None:

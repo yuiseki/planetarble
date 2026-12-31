@@ -27,7 +27,7 @@ src/planetarble/
 - core/reuse.py — content hashes, tool and recipe keys, and atomic completion records for cached artifacts
 - core/models.py — config and metadata dataclasses shared by every module
 - logging/ — structured logging (`configure_logging`, `log_step`, `log_skip`)
-- acquisition/ — downloads and planning: asset catalog and manifest, BMNG/GEBCO/Natural Earth, HLS planning and STAC search (hls.py), Sentinel-2 (sentinel_2.py), Microsoft Planetary Computer (mpc.py), Copernicus WMS, GSI tiles and mokuroku, OpenAerialMap, miniplanets
+- acquisition/ — downloads and planning: asset catalog and manifest, payload length validation (transfer.py), BMNG/GEBCO/Natural Earth, HLS planning and STAC search (hls.py), Sentinel-2 (sentinel_2.py), Microsoft Planetary Computer (mpc.py), Copernicus WMS, GSI tiles and mokuroku, OpenAerialMap, miniplanets
 - processing/ — raster processing behind `planetarble process`
   - manager.py — `ProcessingManager`, the orchestrator for every tile source
   - runner.py — `CommandRunner` (all external GDAL commands go through it)

@@ -38,7 +38,10 @@ def build_manifest(
 
 
 def manifest_to_dict(manifest: AssetManifest) -> Dict[str, object]:
-    created_at = manifest.created_at.replace(tzinfo=timezone.utc).isoformat()
+    timestamp = manifest.created_at
+    if timestamp.tzinfo is None:
+        timestamp = timestamp.replace(tzinfo=timezone.utc)
+    created_at = timestamp.astimezone(timezone.utc).isoformat()
     return {
         "version": manifest.version,
         "created_at": created_at,

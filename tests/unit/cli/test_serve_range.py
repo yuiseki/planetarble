@@ -58,6 +58,7 @@ def test_full_get_advertises_ranges(server: int) -> None:
     ("header", "content_range", "expected"),
     [
         ("bytes=0-3", "bytes 0-3/10", BODY[0:4]),
+        ("BYTES=9-", "bytes 9-9/10", BODY[9:]),
         ("bytes=5-", "bytes 5-9/10", BODY[5:]),
         ("bytes=-4", "bytes 6-9/10", BODY[6:]),
         ("bytes=8-100", "bytes 8-9/10", BODY[8:]),
@@ -124,3 +125,35 @@ def test_every_opened_file_is_closed(server: int, monkeypatch, header) -> None:
     _request(server, range_header=header)
     assert finished.wait(timeout=5)
     assert opened and all(handle.closed for handle in opened)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "-0",
+        "--1",
+        "+1-3",
+        "1-+2",
+        "1_0-",
+        "0-1_0",
+        "2-1",
+        "10-10",
+        "0- 1",
+        "-",
+        "0--1",
+        "9" * 4500 + "-",
+    ],
+)
+def test_strict_byte_ranges(server, value):
+    response, body = _request(server, range_header="bytes=" + value)
+    assert response.status == 416
+    assert response.getheader("Content-Range") == "bytes */10"
+    assert body == b""
+    assert response.getheader("Content-Length") == "0"
+
+
+def test_empty_file_suffix(server, tmp_path):
+    (tmp_path / "planet.pmtiles").write_bytes(b"")
+    response, _ = _request(server, range_header="bytes=-2")
+    assert response.status == 416
+    assert response.getheader("Content-Range") == "bytes */0"

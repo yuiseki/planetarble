@@ -13,6 +13,8 @@ import requests
 
 from planetarble.logging import get_logger, log_progress
 
+from .transfer import complete
+
 LOGGER = get_logger(__name__)
 
 DEFAULT_TILE_TEMPLATE = "https://cyberjapandata.gsi.go.jp/xyz/seamlessphoto/{z}/{x}/{y}.jpg"
@@ -172,6 +174,8 @@ def _download_tiles(
                 raise GSIError(f"Failed to download tile {url}: {exc}") from exc
             if response.status_code != 200:
                 raise GSIError(f"Failed to download tile {url}: {response.status_code}")
+            if not complete(len(response.content), getattr(response, "headers", {})):
+                raise GSIError(f"Empty or incomplete tile: {url}")
             tile_path.write_bytes(response.content)
             if rate_limit_seconds > 0:
                 time.sleep(rate_limit_seconds)

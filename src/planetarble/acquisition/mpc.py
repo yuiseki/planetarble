@@ -232,9 +232,12 @@ def fetch_sas_token(collection: str, *, timeout: int) -> str:
         raise MPCError(
             f"SAS token request failed: {response.status_code} {response.text.strip()}"
         )
-    payload = response.json()
-    token = payload.get("token")
-    if not token:
+    try:
+        payload = response.json()
+    except ValueError as exc:
+        raise MPCError("Malformed SAS token JSON") from exc
+    token = payload.get("token") if isinstance(payload, dict) else None
+    if not isinstance(token, str) or not token.strip():
         raise MPCError("SAS token response missing 'token' field")
     return token
 
